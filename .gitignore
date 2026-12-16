@@ -1,0 +1,7 @@
+# Build output
+*.exe
+*.dll
+*.pdb
+bin/
+obj/
+.vs/
