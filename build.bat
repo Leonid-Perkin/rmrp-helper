@@ -1,0 +1,1 @@
+"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:"app.ico" /resource:"index.html,index.html" /resource:"styles.css,styles.css" /resource:"app.js,app.js" /resource:"rmrp_data.js,rmrp_data.js" /out:"RMRP-helper.exe" /reference:System.Windows.Forms.dll,System.Drawing.dll,System.dll "Program.cs"

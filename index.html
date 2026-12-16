@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>[HK:F10] RMRP-helper — База Законов & Правил (F10)</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="app.ico">
+</head>
+<body>
+
+  <!-- Native-Style Desktop Titlebar -->
+  <header class="desktop-titlebar">
+    <div class="titlebar-brand-zone">
+      <span class="brand-badge">RMRP</span>
+      <span class="brand-name">RMRP-helper</span>
+      <div id="factionHeaderTag" class="faction-tag" title="Нажмите, чтобы сменить организацию">
+        <span id="factionHeaderIcon">🚓</span>
+        <span id="factionHeaderName">ГИБДД / ДПС</span>
+      </div>
+      <span id="hotkeyHeaderPill" class="hotkey-pill" title="Горячая клавиша для игры">F10</span>
+    </div>
+
+    <div class="titlebar-actions">
+      <button id="miniModeToggleBtn" class="action-pill-btn" onclick="toggleMiniMode()" title="Переключить компактный оверлей для игры">
+        <span id="miniModeIcon">🗗</span> <span id="miniModeText">Мини-режим</span>
+      </button>
+      <button id="pinToggleBtn" class="action-pill-btn" title="Закрепить окно поверх всех окон (для игры)">
+        <span>📌</span> <span id="pinStatusText">Закрепить</span>
+      </button>
+      <button class="action-pill-btn" onclick="switchNav('binder')" title="Мои готовые РП отыгровки">
+        💼 Отыгровки
+      </button>
+      <button class="action-pill-btn" onclick="switchNav('settings')" title="Настройки организации, звания и клавиши">
+        ⚙️ Настройки
+      </button>
+    </div>
+  </header>
+
+  <!-- Master 3-Pane Desktop Workspace -->
+  <div class="desktop-workspace">
+
+    <!-- Pane 1: Left Navigation Sidebar -->
+    <aside class="pane-sidebar">
+      <div class="sidebar-nav-group">
+        <div class="sidebar-section-title">База Знаний</div>
+
+        <button class="sidebar-btn active" data-tab="all" onclick="switchNav('all')">
+          <div class="sidebar-btn-content">
+            <span>🌐</span> <span>Все разделы</span>
+          </div>
+          <span class="badge-counter" id="badgeAll">2919</span>
+        </button>
+
+        <button class="sidebar-btn" data-tab="rp" onclick="switchNav('rp')">
+          <div class="sidebar-btn-content">
+            <span>⚖️</span> <span>Законы (IC)</span>
+          </div>
+          <span class="badge-counter" id="badgeRp">31</span>
+        </button>
+
+        <button class="sidebar-btn" data-tab="ooc" onclick="switchNav('ooc')">
+          <div class="sidebar-btn-content">
+            <span>⚡</span> <span>Правила (OOC)</span>
+          </div>
+          <span class="badge-counter" id="badgeOoc">16</span>
+        </button>
+
+        <!-- Dedicated Section: Уставы Армии / Воинской части (Виден ТОЛЬКО за фракцию Армия) -->
+        <button class="sidebar-btn" data-tab="army-charters" id="sidebarBtnArmyCharters" onclick="switchNav('army-charters')" style="border-left: 3px solid #f59e0b; display: none;">
+          <div class="sidebar-btn-content">
+            <span>🎖️</span> <span>Уставы Армии (ВЧ)</span>
+          </div>
+          <span class="badge-counter" id="badgeArmyCharters" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24;">374</span>
+        </button>
+
+        <button class="sidebar-btn" data-tab="bookmarks" onclick="switchNav('bookmarks')">
+          <div class="sidebar-btn-content">
+            <span>⭐</span> <span>Избранное</span>
+          </div>
+          <span class="badge-counter" id="badgeFav">0</span>
+        </button>
+
+        <div class="sidebar-section-title" style="margin-top: 8px;">Тактический модуль</div>
+
+        <!-- Personal Binder Button where Settings Data Helps! -->
+        <button class="sidebar-btn" data-tab="binder" id="sidebarBtnBinder" onclick="switchNav('binder')" style="border: 1px solid rgba(0, 229, 153, 0.25); background: rgba(0, 229, 153, 0.05);">
+          <div class="sidebar-btn-content">
+            <span>💼</span> <span style="color: var(--accent-green); font-weight: 700;">Мои Отыгровки</span>
+          </div>
+          <span class="mini-badge rp" style="font-size: 9px; padding: 1px 4px;">RP</span>
+        </button>
+
+        <button class="sidebar-btn" data-tab="state" id="sidebarBtnState" onclick="switchNav('state')">
+          <div class="sidebar-btn-content">
+            <span>🚔</span> <span>Гос. Шпаргалка</span>
+          </div>
+        </button>
+
+        <button class="sidebar-btn" data-tab="crime" id="sidebarBtnCrime" onclick="switchNav('crime')">
+          <div class="sidebar-btn-content">
+            <span>💀</span> <span>Крайм Шпаргалка</span>
+          </div>
+        </button>
+
+        <button class="sidebar-btn" data-tab="calc" onclick="switchNav('calc')">
+          <div class="sidebar-btn-content">
+            <span>🧮</span> <span>Арест & Протокол</span>
+          </div>
+        </button>
+
+        <button class="sidebar-btn" data-tab="settings" onclick="switchNav('settings')">
+          <div class="sidebar-btn-content">
+            <span>⚙️</span> <span>Настройки</span>
+          </div>
+        </button>
+      </div>
+
+      <!-- Current Profile Card (Separate Static, Rank, Role) -->
+      <div class="sidebar-profile-card" onclick="switchNav('settings')" title="Нажмите, чтобы настроить профиль">
+        <div class="profile-name" id="sidebarProfileName">Имя не указано</div>
+        <div class="profile-rank-role" id="sidebarProfileRankRole">Инспектор ОБ ДПС</div>
+        <div class="profile-static-badge" id="sidebarProfileStatic">Статик: #---</div>
+      </div>
+    </aside>
+
+    <!-- Pane 2: Middle Articles List -->
+    <section class="pane-list" id="paneList">
+      <div class="list-header">
+        <div class="search-box-row">
+          <span class="search-icon-symbol">🔍</span>
+          <input 
+            type="text" 
+            id="desktopSearchInput" 
+            class="desktop-search-input" 
+            placeholder="Поиск: 37, 4.10, 62, DM, PG, SK, ЗЗ, оружие, взятка..."
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button id="desktopSearchClear" class="search-clear-cross" title="Очистить поиск">✕</button>
+        </div>
+
+        <div class="filters-row">
+          <select id="desktopDocSelect" class="desktop-select">
+            <option value="all">📚 Все документы (47)</option>
+          </select>
+
+          <select id="desktopPunishSelect" class="desktop-select" style="max-width: 140px;">
+            <option value="all">Все санкции</option>
+            <option value="stars">★ Звёзды</option>
+            <option value="demorgan">Demorgan</option>
+            <option value="ban">Бан / Ban</option>
+            <option value="warn">Варн / Warn</option>
+            <option value="pacifist">Pacifist</option>
+          </select>
+        </div>
+
+        <!-- Dynamic Organization Chips -->
+        <div class="faction-chips-bar" id="factionChipsBar">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+
+      <!-- Scrollable List of Articles -->
+      <div class="articles-scroll-container" id="articlesScrollContainer">
+        <!-- Rows rendered via JS -->
+      </div>
+    </section>
+
+    <!-- Pane 3: Right Inspector (Full Article / Shield View or Tool View) -->
+    <main class="pane-inspector" id="paneInspector">
+
+      <!-- Article View -->
+      <div class="inspector-content" id="articleInspectorView">
+        
+        <div class="inspector-header">
+          <div class="inspector-badges-row">
+            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+              <span id="inspBadgeCategory" class="mini-badge rp">⚖️ РП ЗАКОНОДАТЕЛЬСТВО</span>
+              <span id="inspBadgeDoc" class="mini-badge doc">УК РФ</span>
+              <span id="inspBadgeNum" class="mini-badge" style="background: rgba(255,255,255,0.08); color: #fff;">Статья 37</span>
+              <span id="inspBadgeStars" class="mini-badge stars">★★★★</span>
+            </div>
+
+            <button id="inspBookmarkBtn" class="action-pill-btn" onclick="toggleCurrentBookmark()">
+              ⭐ В избранное
+            </button>
+          </div>
+
+          <div id="inspChapter" class="inspector-chapter">Раздел IV. Преступления против личности</div>
+          <!-- Formatted Title: Number then Description -->
+          <h1 id="inspTitle" class="inspector-title">Статья 37 — Убийство</h1>
+        </div>
+
+        <!-- Action Toolbar with View Mode Switch -->
+        <div class="inspector-toolbar">
+          <div class="toolbar-left-actions">
+            <button class="btn-inspector-action primary-btn" onclick="copyCurrentShort()">
+              📋 Копировать для рапорта
+            </button>
+            <button class="btn-inspector-action" onclick="copyCurrentSummary()" id="btnCopySummary" title="Скопировать краткую выжимку статьи в 1-2 предложениях">
+              ⚡ Копировать суть
+            </button>
+            <button class="btn-inspector-action" onclick="copyCurrentFull()">
+              📄 Весь текст
+            </button>
+            <button class="btn-inspector-action" onclick="copyMyCredentials()" title="Скопировать ваше Имя, Звание, Должность и Статик">
+              👤 Мои данные
+            </button>
+            <button class="btn-inspector-action" onclick="openCurrentForum()" title="Открыть оригинал на форуме RMRP">
+              🔗 Форум ↗
+            </button>
+          </div>
+
+          <!-- Mode Toggle: Full vs Shortened -->
+          <div class="view-mode-switch">
+            <button id="modeBtnFull" class="mode-switch-btn active" onclick="setArticleViewMode('full')" title="Показать полный текст с частями и пунктами">
+              <span>📑</span> Полный
+            </button>
+            <button id="modeBtnShort" class="mode-switch-btn mode-short" onclick="setArticleViewMode('short')" title="Сократить текст до главного: суть, сроки, санкция">
+              <span>⚡</span> Кратко (Суть)
+            </button>
+          </div>
+        </div>
+
+        <!-- ⚡ ARTICLE SUMMARY BOX (ОТОБРАЖАЕТСЯ ПРИ РЕЖИМЕ "КРАТКО") -->
+        <div class="article-summary-box" id="articleSummaryBox" style="display: none;">
+          <div class="summary-header">
+            <span class="summary-tag-badge">
+              ⚡ КРАТКАЯ ВЫЖИМКА СТАТЬИ ДЛЯ ИГРЫ
+            </span>
+            <button class="btn-copy-part" onclick="copyCurrentSummary()">
+              📋 Скопировать краткую суть
+            </button>
+          </div>
+          <div class="summary-items-list" id="summaryItemsList">
+            <!-- Dynamically populated -->
+          </div>
+        </div>
+
+        <!-- 🛡️ COLLAPSIBLE DEFENSE SHIELD (ОТКРЫВАЕТСЯ ТОЛЬКО ПРИ НАЖАТИИ) -->
+        <div class="defense-accordion-wrapper" id="defenseAccordionWrapper">
+          <button id="defenseToggleBtn" class="defense-toggle-btn" onclick="toggleDefenseAccordion()">
+            <span style="display: flex; align-items: center; gap: 8px;">
+              <span>🛡️</span> <strong>Линия защиты / Как отбиться</strong> <span style="font-size: 11px; opacity: 0.8;">(нажмите чтобы открыть)</span>
+            </span>
+            <span class="toggle-icon">▼</span>
+          </button>
+
+          <div class="defense-shield-box" id="defenseShieldBox">
+            <div class="defense-grid" id="defenseGrid">
+              <!-- Dynamically populated based on current article -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Structured Article Parts (Пункты статьи) -->
+        <div class="article-parts-container" id="articlePartsContainer">
+          <!-- Dynamically split and rendered parts -->
+        </div>
+
+      </div>
+
+      <!-- Tool View 0: PERSONAL RP BINDER (ГДЕ НАСТРОЙКИ РЕАЛЬНО ПОМОГАЮТ!) -->
+      <div class="tool-view-container" id="toolViewBinder">
+        <div class="part-card" style="border-color: var(--accent-green); background: linear-gradient(180deg, rgba(0, 229, 153, 0.08) 0%, rgba(20, 27, 42, 0.9) 100%);">
+          <div class="part-card-header">
+            <h3 style="color: var(--accent-green); display: flex; align-items: center; gap: 8px; font-size: 16px;">
+              <span>💼</span> МОИ БЫСТРЫЕ РП-ОТЫГРОВКИ (ПЕРСОНАЛЬНЫЙ БИНДЕР)
+            </h3>
+            <button class="action-pill-btn" onclick="switchNav('settings')" title="Изменить имя, звание или статик">
+              ⚙️ Изменить мои данные
+            </button>
+          </div>
+          <div style="font-size: 12px; color: #cbd5e1;">
+            Здесь автоматически сгенерированы все боевые и процессуальные отыгровки с <strong>вашим именем, званием, должностью и статиком</strong>. Кликните кнопку копирования и сразу вставляйте в чат GTA 5 RP!
+          </div>
+        </div>
+
+        <div class="binder-grid" id="binderCardsGrid">
+          <!-- Dynamically generated based on user settings -->
+        </div>
+      </div>
+
+      <!-- Tool View 1: State Assistant (Госник) -->
+      <div class="tool-view-container" id="toolViewState">
+        <div class="part-card" style="border-color: var(--accent-blue);">
+          <div class="part-card-header">
+            <h3 style="color: var(--accent-blue); display: flex; align-items: center; gap: 8px;">
+              <span>📢</span> ПРАВИЛО МИРАНДЫ (Обязательно при задержании)
+            </h3>
+          </div>
+          <div class="quote-box" id="stateMirandaQuote">
+«Вы имеете право хранить молчание. Всё, что вы скажете, может и будет использовано против вас. Вы имеете право на один телефонный звонок длительностью не более трёх минут. Вы имеете право на адвоката. Если вы не можете оплатить услуги адвоката, он будет предоставлен вам государством. Вы понимаете свои права?»
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn-inspector-action primary-btn" onclick="copyMirandaText()">
+              📋 Скопировать текст
+            </button>
+            <button class="btn-inspector-action" onclick="copyMirandaRP()">
+              💬 Скопировать с отыгровкой /me
+            </button>
+          </div>
+        </div>
+
+        <div class="part-card">
+          <h3 style="color: var(--accent-green); margin-bottom: 8px;">
+            ⚖️ 7 ШАГОВ ЗАДЕРЖАНИЯ (Процессуальный Кодекс)
+          </h3>
+          <div class="sub-item-list">
+            <div class="sub-item-row"><span class="sub-bullet">1.</span> <strong>Идентификация:</strong> Представиться, назвать должность и показать жетон / удостоверение.</div>
+            <div class="sub-item-row"><span class="sub-bullet">2.</span> <strong>Ограничение свободы:</strong> Надеть наручники на подозреваемого.</div>
+            <div class="sub-item-row"><span class="sub-bullet">3.</span> <strong>Оглашение причины:</strong> Четко назвать причину задержания и инкриминируемую статью.</div>
+            <div class="sub-item-row"><span class="sub-bullet">4.</span> <strong>Миранда:</strong> Зачитать правило Миранды (если не понял — повторить еще один раз).</div>
+            <div class="sub-item-row"><span class="sub-bullet">5.</span> <strong>Первичный обыск:</strong> Досмотр исключительно на наличие оружия и угрозы жизни.</div>
+            <div class="sub-item-row"><span class="sub-bullet">6.</span> <strong>Транспортировка:</strong> Посадить в патрульный автомобиль и доставить в участок полиции / КПЗ.</div>
+            <div class="sub-item-row"><span class="sub-bullet">7.</span> <strong>Вторичный обыск & Арест:</strong> Полный досмотр, изъятие нелегала, оформление протокола и посадка.</div>
+          </div>
+        </div>
+
+        <div class="part-card">
+          <h3 style="color: var(--accent-amber); margin-bottom: 8px;">
+            🛡️ 5 СТАДИЙ ПРИМЕНЕНИЯ СИЛЫ
+          </h3>
+          <div class="sub-item-list">
+            <div class="sub-item-row"><span class="sub-bullet">1.</span> <strong>Присутствие:</strong> Нахождение сотрудника в форме и на служебном автомобиле.</div>
+            <div class="sub-item-row"><span class="sub-bullet">2.</span> <strong>Устные требования:</strong> Законные приказы прекратить противоправные действия.</div>
+            <div class="sub-item-row"><span class="sub-bullet">3.</span> <strong>Физическая сила:</strong> Силовые приёмы, заломы рук, надевание наручников.</div>
+            <div class="sub-item-row"><span class="sub-bullet">4.</span> <strong>Специальные средства:</strong> Резиновая дубинка, электрошокер (тайзер), наручники.</div>
+            <div class="sub-item-row"><span class="sub-bullet">5.</span> <strong>Огнестрельное оружие:</strong> При прямой угрозе жизни гражданских лиц или сотрудника.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool View 2: Crime Assistant (Крайм) -->
+      <div class="tool-view-container" id="toolViewCrime">
+        <div class="part-card" style="border-color: #f43f5e;">
+          <h3 style="color: #f43f5e; margin-bottom: 8px;">
+            💰 ПРАВИЛА ОГРАБЛЕНИЙ ИГРОКОВ (Кратко)
+          </h3>
+          <div class="sub-item-list">
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Маски:</strong> Все грабители ОБЯЗАНЫ быть в криминальных масках!</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Где грабить:</strong> Подконтрольные районы, МКАД, Трасса. Запрещено в историческом районе и на титулах!</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Кого нельзя грабить:</strong> Работников гражданских профессий (мусорщики, рыбаки). Дальнобойщиков и инкассаторов можно.</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Оружие в руках:</strong> Игрок, который шарит по карманам и грабит, НЕ должен держать оружие в руках!</div>
+          </div>
+        </div>
+
+        <div class="part-card" style="border-color: #f43f5e;">
+          <h3 style="color: #f43f5e; margin-bottom: 8px;">
+            🪢 ПРАВИЛА ПОХИЩЕНИЙ ИГРОКОВ
+          </h3>
+          <div class="sub-item-list">
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Численность:</strong> Минимум в 2 раза больше, чем жертв (и не менее 4 похитителей).</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Зеленая Зона (ЗЗ):</strong> Похищения в ЗЗ, интерьерах и на спавнах категорически запрещены!</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Откат:</strong> Похищение одной гос. организации разрешено не чаще 1 раза в сутки.</div>
+          </div>
+        </div>
+
+        <div class="part-card" style="border-color: var(--accent-amber);">
+          <h3 style="color: var(--accent-amber); margin-bottom: 8px;">
+            🛑 ПРАВИЛА ЗЕЛЕНЫХ ЗОН (ЗЗ) & КрАЗ
+          </h3>
+          <div class="sub-item-list">
+            <div class="sub-item-row"><span class="sub-bullet">•</span> В Зеленой Зоне запрещена любая стрельба, криминальные действия и уход в ЗЗ от преследования.</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>Исключение:</strong> Отбитие своего союзника под угрозой оружия при численном перевесе.</div>
+            <div class="sub-item-row"><span class="sub-bullet">•</span> <strong>КрАЗ:</strong> Запрещено стрелять до начала PVP-события. Запрещен возврат на место после смерти (RK).</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool View 3: Arrest Calculator -->
+      <div class="tool-view-container" id="toolViewCalc">
+        <div class="part-card">
+          <h3 style="color: var(--accent-green); margin-bottom: 8px;">
+            🧮 КАЛЬКУЛЯТОР РОЗЫСКА И ПРОТОКОЛА АРЕСТА
+          </h3>
+
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <select id="desktopCalcSelect" class="desktop-select" style="font-size: 13px; padding: 8px; flex: 1; min-width: 260px;">
+              <option value="">+ Выбрать статью УК РФ в протокол...</option>
+            </select>
+            <input type="text" id="desktopCalcSuspect" class="desktop-search-input" placeholder="Задержанный (Имя Фамилия)" style="width: 200px;">
+            <input type="text" id="desktopCalcSuspectStatic" class="desktop-search-input" placeholder="Статик задерж. (#)" style="width: 140px;">
+          </div>
+
+          <div id="desktopCalcList" style="display: flex; flex-direction: column; gap: 6px; margin-top: 10px;">
+            <!-- Selected articles list -->
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; background: rgba(0,0,0,0.4); padding: 12px 16px; border-radius: var(--radius-sm); margin-top: 10px; font-size: 12px;">
+            <div>Срок по УК: <strong id="desktopCalcYears" style="color: #38bdf8; font-size: 16px; display: block;">0 лет</strong></div>
+            <div>Срок в КПЗ: <strong id="desktopCalcMinutes" style="color: var(--accent-green); font-size: 16px; display: block;">0 минут</strong></div>
+            <div>Розыск (СПРП): <strong id="desktopCalcStars" style="color: var(--accent-amber); font-size: 16px; display: block;">0 ★</strong></div>
+            <div>Сумма штрафа: <strong id="desktopCalcFine" style="color: #fca5a5; font-size: 16px; display: block;">0 ₽</strong></div>
+            <div>Право на залог: <strong id="desktopCalcBail" style="color: #38bdf8; font-size: 13px; display: block;">Разрешен</strong></div>
+          </div>
+
+          <textarea id="desktopCalcOutput" readonly style="background: rgba(0,0,0,0.5); border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 12px; font-family: var(--font-mono); height: 130px; padding: 10px; border-radius: 6px; resize: none; margin-top: 8px;"></textarea>
+
+          <div style="display: flex; gap: 8px; margin-top: 8px;">
+            <button class="btn-inspector-action primary-btn" onclick="copyDesktopProtocol()">
+              📋 Скопировать протокол в буфер
+            </button>
+            <button class="btn-inspector-action" onclick="resetDesktopCalc()">
+              🗑️ Очистить калькулятор
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool View 4: Settings (⚙️ Настройки: Статик, Звание, Должность отдельно) -->
+      <div class="tool-view-container" id="toolViewSettings">
+        <div class="part-card">
+          <h3 style="color: var(--accent-green); margin-bottom: 12px; font-size: 16px;">
+            ⚙️ НАСТРОЙКИ ПРОФИЛЯ & ПРИЛОЖЕНИЯ
+          </h3>
+
+          <!-- 1. Organization -->
+          <div style="display: flex; flex-direction: column; gap: 6px;">
+            <label style="font-size: 12.5px; font-weight: 700; color: #cbd5e1;">
+              🏢 Ваша организация / фракция на RMRP:
+            </label>
+            <select id="desktopSettingsOrg" class="desktop-select" style="font-size: 13px; padding: 8px 12px;">
+              <optgroup label="🚓 Государственные структуры (Гос)">
+                <option value="gibdd">🚓 ГИБДД (Дорожно-патрульная служба / ДПС)</option>
+                <option value="mvd">👮 МВД / ГУВД (Полиция)</option>
+                <option value="fsb">🕵️ ФСБ (Федеральная служба безопасности)</option>
+                <option value="rosgvard">🛡️ Росгвардия (ВНГ)</option>
+                <option value="fsin">⛓️ ФСИН (Спецтюрьма)</option>
+                <option value="prok">⚖️ Прокуратура / Суд / Следственный комитет</option>
+                <option value="gov">🏛️ Правительство / Мэрия</option>
+                <option value="army">🎖️ Армия (Воинская часть)</option>
+                <option value="cgb">🏥 ЦГБ (Больница / Медицинская служба)</option>
+                <option value="codd">🚗 ЦОДД</option>
+                <option value="advokat">💼 Адвокатура (Коллегия адвокатов)</option>
+              </optgroup>
+              <optgroup label="💀 Криминальные структуры & Семьи">
+                <option value="crime">💀 ОПГ / Мафия / Картель</option>
+                <option value="family">👥 Крайм Семья</option>
+                <option value="trucker">📦 Дальнобойщики / Инкассаторы</option>
+                <option value="civil">🚶 Гражданский</option>
+              </optgroup>
+            </select>
+          </div>
+
+          <!-- 2. Individual Fields: Name, Static, Rank, Role -->
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 10px;">
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <label style="font-size: 12px; font-weight: 700; color: #cbd5e1;">
+                👤 Имя Фамилия персонажа:
+              </label>
+              <input type="text" id="desktopSettingsName" class="desktop-search-input" placeholder="Например: Алексей Смирнов">
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <label style="font-size: 12px; font-weight: 700; color: #cbd5e1;">
+                🆔 Ваш статик (CID / ID):
+              </label>
+              <input type="text" id="desktopSettingsStatic" class="desktop-search-input" placeholder="Например: 41255">
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <label style="font-size: 12px; font-weight: 700; color: #cbd5e1;">
+                🎖️ Ваше звание:
+              </label>
+              <input type="text" id="desktopSettingsRank" class="desktop-search-input" placeholder="Например: Майор, Лейтенант">
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <label style="font-size: 12px; font-weight: 700; color: #cbd5e1;">
+                📋 Ваша должность:
+              </label>
+              <input type="text" id="desktopSettingsRole" class="desktop-search-input" placeholder="Например: Инспектор ОБ ДПС">
+            </div>
+          </div>
+
+          <!-- 3. Hotkey Selection -->
+          <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 12px;">
+            <label style="font-size: 12.5px; font-weight: 700; color: #cbd5e1;">
+              ⌨️ Горячая клавиша для открытия / скрытия в игре:
+            </label>
+            <select id="desktopSettingsHotkey" class="desktop-select" style="font-size: 13px; padding: 8px 12px; max-width: 260px;">
+              <option value="F10">F10 (Рекомендуется)</option>
+              <option value="F9">F9</option>
+              <option value="F8">F8</option>
+              <option value="F7">F7</option>
+              <option value="F6">F6</option>
+              <option value="F4">F4</option>
+              <option value="F3">F3</option>
+              <option value="F2">F2</option>
+              <option value="F11">F11</option>
+              <option value="F12">F12</option>
+            </select>
+          </div>
+
+          <!-- 4. Default View Mode: Short vs Full -->
+          <div style="display: flex; align-items: center; gap: 10px; margin-top: 12px;">
+            <input type="checkbox" id="desktopSettingsDefaultShort" style="width: 16px; height: 16px; accent-color: var(--accent-green); cursor: pointer;">
+            <label for="desktopSettingsDefaultShort" style="font-size: 12.5px; font-weight: 600; color: #cbd5e1; cursor: pointer;">
+              ⚡ Всегда показывать краткую суть статей по умолчанию (сокращенный режим)
+            </label>
+          </div>
+
+          <div style="margin-top: 14px;">
+            <button class="btn-inspector-action primary-btn" style="padding: 9px 22px; font-size: 13px;" onclick="saveDesktopSettings()">
+              💾 Сохранить настройки
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+
+  <!-- Bottom Desktop Statusbar -->
+  <footer class="desktop-statusbar">
+    <div id="desktopStatusFound">Найдено: <strong>2 919</strong> статей</div>
+    <div id="desktopStatusHotkey">Горячая клавиша: <strong style="color: var(--accent-green);" id="desktopStatusHotkeyValue">F10</strong> (показать / скрыть)</div>
+  </footer>
+
+  <!-- Desktop Toast Notification -->
+  <div id="desktopToast" class="desktop-toast" style="display: none;"></div>
+
+  <!-- Load Database and Script -->
+  <script src="rmrp_data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
