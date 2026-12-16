@@ -1,6 +1,8 @@
 //! Domain types for profiles, sanctions, templates and manually reviewed protocols.
 //! No sanction is inferred from article text and no aggregation rule is assumed.
 
+pub mod organizations;
+
 /// Character information. Missing or blank values are not invented.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterProfile {
