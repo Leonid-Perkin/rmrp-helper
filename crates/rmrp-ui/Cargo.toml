@@ -1,0 +1,11 @@
+[package]
+name = "rmrp-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rmrp-platform = { path = "../rmrp-platform" }
+rmrp-data = { path = "../rmrp-data" }
+rusqlite = { version = "0.32", features = ["bundled"] }
