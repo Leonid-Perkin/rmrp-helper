@@ -106,6 +106,12 @@ impl App {
             },
             section: Section::Laws,
         };
+        cc.egui_ctx.set_visuals(if app.light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        });
+        cc.egui_ctx.set_zoom_factor(app.scale);
         match Self::load() {
             Ok((db, documents)) => {
                 app.db = Some(db);
@@ -161,12 +167,6 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(if self.light {
-            egui::Visuals::light()
-        } else {
-            egui::Visuals::dark()
-        });
-        ctx.set_zoom_factor(self.scale);
         let mut changed = false;
         egui::SidePanel::left("navigation")
             .resizable(true)
@@ -175,8 +175,19 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.section, Section::Laws, "Законодательство");
                 ui.selectable_value(&mut self.section, Section::Profiles, "Профили персонажей");
                 ui.selectable_value(&mut self.section, Section::Binder, "РП-биндер");
-                ui.checkbox(&mut self.light, "Светлая тема");
-                ui.add(egui::Slider::new(&mut self.scale, 0.75..=2.0).text("Масштаб"));
+                if ui.checkbox(&mut self.light, "Светлая тема").changed() {
+                    ctx.set_visuals(if self.light {
+                        egui::Visuals::light()
+                    } else {
+                        egui::Visuals::dark()
+                    });
+                }
+                if ui
+                    .add(egui::Slider::new(&mut self.scale, 0.75..=2.0).text("Масштаб"))
+                    .changed()
+                {
+                    ctx.set_zoom_factor(self.scale);
+                }
                 ui.separator();
                 if self.section != Section::Laws {
                     return;
