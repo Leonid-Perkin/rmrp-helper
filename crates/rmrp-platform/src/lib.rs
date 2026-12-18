@@ -20,7 +20,7 @@ use std::path::Path;
 /// для сетевых файловых систем гарантии могут отличаться.
 #[derive(Debug)]
 pub struct SingleInstance {
-    _file: File,
+    file: File,
 }
 
 /// Причина, по которой не удалось получить блокировку.
@@ -62,10 +62,20 @@ impl SingleInstance {
             .open(path)
             .map_err(SingleInstanceError::Io)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { file }),
             Err(TryLockError::WouldBlock) => Err(SingleInstanceError::AlreadyRunning),
             Err(TryLockError::Error(error)) => Err(SingleInstanceError::Io(error)),
         }
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        // Release explicitly on a normal exit. In a multithreaded process on Unix,
+        // a concurrently spawned child can briefly inherit the open descriptor
+        // before exec closes it; closing only our descriptor can delay release.
+        // On abrupt process exit the OS still closes the descriptors.
+        let _ = self.file.unlock();
     }
 }
 
@@ -82,12 +92,15 @@ pub fn hotkey_status() -> &'static str {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_path() -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         std::env::temp_dir().join(format!(
-            "rmrp-platform-{}-{}",
+            "rmrp-platform-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
