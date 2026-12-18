@@ -1128,7 +1128,42 @@ fn acquire_instance() -> Result<rmrp_platform::SingleInstance, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Validate the packaged executable and its embedded database without opening
+/// a window or touching any user's data directory.
+fn self_check() -> Result<(), Box<dyn std::error::Error>> {
+    let dataset = rmrp_data::Dataset::embedded()?;
+    let mut db = Connection::open_in_memory()?;
+    rmrp_data::import(&mut db, &dataset)?;
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM rmrp_articles", [], |row| row.get(0))?;
+    if rmrp_data::documents(&db)?.len() != dataset.documents.len()
+        || usize::try_from(count)? != dataset.articles.len()
+        || rmrp_data::search_fts(&db, "полиция", None, 1)?.is_empty()
+    {
+        return Err("Проверка встроенной базы не пройдена".into());
+    }
+    println!(
+        "RMRP-helper self-check: {} documents, {} articles",
+        dataset.documents.len(),
+        dataset.articles.len()
+    );
+    Ok(())
+}
+
 fn main() -> eframe::Result {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => {
+            println!("RMRP-helper {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--self-check") => {
+            if let Err(error) = self_check() {
+                eprintln!("Self-check failed: {error}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     let _guard = match acquire_instance() {
         Ok(guard) => guard,
         Err(error) => {
