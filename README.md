@@ -25,6 +25,37 @@
 См. [аудит и ограничения](docs/migration-audit.md) и
 [замеры](docs/performance.md).
 
+## Linux x86_64: тестовая AppImage
+
+Сборка проверяется GitHub Actions после форматирования, Clippy, тестов и
+release-сборок на Linux, Windows и обеих архитектурах macOS.
+В успешном запуске workflow Rust на ветке develop доступен артефакт
+`rmrp-helper-linux-x86_64`, содержащий AppImage и SHA-256. Это сборка для
+проверки, не опубликованный стабильный релиз.
+
+После распаковки артефакта:
+
+```bash
+sha256sum --check RMRP-helper-linux-x86_64.AppImage.sha256
+chmod +x RMRP-helper-linux-x86_64.AppImage
+./RMRP-helper-linux-x86_64.AppImage --self-check
+./RMRP-helper-linux-x86_64.AppImage
+```
+
+Если FUSE недоступен, запустите
+`./RMRP-helper-linux-x86_64.AppImage --appimage-extract-and-run`.
+Для CachyOS/Arch при необходимости установите пакет `fuse2`. Приложение
+использует системный графический стек (Wayland/X11, OpenGL и драйвер GPU);
+он намеренно не включён в архив. CI собирает на Ubuntu 24.04; совместимость
+с более старыми дистрибутивами пока не подтверждена.
+
+Для локальной сборки нужен Rust, системные зависимости eframe, ImageMagick,
+desktop-file-utils и проверенный appimagetool 1.9.1. Укажите его абсолютный
+путь в APPIMAGETOOL и выполните `bash packaging/build-appimage.sh`.
+Пакет содержит встроенную базу SQLite/JSON; `--self-check` проверяет её
+в памяти, не создавая пользовательские файлы. Проверка не заменяет тест
+графического интерфейса и реального запуска на целевом компьютере.
+
 ## Описание исходной Windows-версии
 
 Следующий раздел сохранён для аудита старой версии и не описывает текущую
