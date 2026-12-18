@@ -1,27 +1,78 @@
-# Graphite: visual design
+# Graphite · 0.2.0 Preview
 
-Graphite is the user-approved direction for the next preview. It keeps the Rust
-application and its existing data model; it does not change calculation rules.
+## Оформление и данные
 
-- Dark background `#111419`, surface `#191D24`, controls `#252B34`,
-  foreground `#F1F3F5`, accent `#E4BA6C`.
-- Light companion theme uses a separate palette with a darker accent.
-- Spacing and typography are centralized in `crates/rmrp-ui/src/theme.rs`.
-- Wide layouts keep navigation, results and details. With less than 900 logical
-  points or with F10 compact mode enabled, navigation uses the header and
-  article details occupy the main pane instead of a floating window.
-- Appearance settings stay accessible in compact mode. Document filters and
-  organization shortcuts live with the search. Ctrl/Cmd+F focuses the search.
-- Existing bookmark IDs, settings archives, templates and manually reviewed
-  sanctions must remain compatible.
+В `crates/rmrp-ui/src/theme.rs` заданы фон #111419, панели #191D24, элементы
+управления #252B34, границы #303744, акцент #E4BA6C и текст #F1F3F5 / #A4ADBA.
+Шаг отступов 8 пунктов, радиус кнопок 7. В светлом режиме акцент темнее.
+Системная тема следует сигналу оконной среды. Без сигнала используется Graphite.
+[Open Sans](../crates/rmrp-ui/fonts/LICENSE.txt) встроен в приложение вместе
+с лицензией Apache 2.0. Контурные значки рисует модуль navigation.
 
-## Release checklist
+Заголовок окна берёт версию из Cargo. Идентификатор приложения eframe оставлен
+от версии 0.1.0 для чтения старого хранилища. В JSON без `system_theme`
+действует сохранённый флаг `light`. Профили, папки, заметки, шаблоны и размеры
+панелей остаются в архиве версии 1. Закладки привязаны к стабильным ID статей.
+Отсутствие статьи в базе не удаляет закладку.
 
-- [ ] Rust fmt, clippy, tests and release build on all four CI targets.
-- [ ] Verify ordinary and narrow layouts at 100%, 125%, 150% and 200% zoom;
-      inspect actual screenshots for clipping and check keyboard navigation.
-- [ ] Verify search, article detail, clipboard, calculator, favorites, binder,
-      profiles and settings round trip; do not infer GUI coverage from build success.
-- [ ] Verify Linux AppImage, Windows EXE and both macOS DMGs and SHA-256 files.
-- [ ] Preserve the published 0.1.0 preview. Publish a new preview only after
-      the completed design and release checks pass.
+## Компоновка
+
+Ширина измеряется в пунктах egui после применения масштаба и системного DPI.
+При F10 действует компактная навигация независимо от размера окна.
+
+| Ширина | Расположение |
+| --- | --- |
+| 360–599 | Меню сверху, поля с отступом 8, список и статья сменяют друг друга |
+| 600–899 | Верхнее меню, отступ 16, отдельный просмотр статьи |
+| 900–1199 | Боковая навигация, центр от 320, статья справа с начальной шириной 320 |
+| 1200 и более | Три области с изменяемыми границами, статья изначально занимает 400 |
+
+Ctrl/Cmd+F переводит фокус в справочник. Enter после завершения поиска
+открывает первый результат. Tab и Shift+Tab перемещают фокус, Esc в компактной
+статье возвращает к результатам. F10 обрабатывается в активном окне.
+Внешний `--toggle-window` просит оконную среду свернуть или восстановить
+приложение. На Wayland результат зависит от композитора.
+
+## Проверки перед выпуском
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked
+xvfb-run -a bash packaging/smoke-x11.sh target/release/rmrp-ui
+```
+
+Проверить фильтры и копирование через системный буфер, добавление и удаление
+закладки, повторное открытие профиля и шаблона, смену темы и масштаба.
+Сверить санкцию с исходным текстом. Изменение цитаты отменяет подтверждение.
+Проверить отдельное подтверждение совокупности по статье 30.2. Залог вручную.
+
+Для выпуска нужны успешные запуски Rust для develop, PR и точного SHA main.
+После проверки снимков и пакетов запустить Rust на main с полным
+`preview_sha` этого коммита. Пустое поле оставляет только сборку. Публикация
+сверяет SHA, слитый PR из develop и результаты проверок, заново собирает
+четыре пакета и проверяет SHA-256. Тег создаётся однократно. Если создание
+релиза прервалось после создания тега, повторная попытка не меняет тег.
+Версия v0.1.0 остаётся доступной.
+
+X11 smoke проверяет запуск и сворачивание. Сборка Windows и проверка образов
+macOS не подтверждают работу GUI. EXE без цифровой подписи, DMG с локальной
+ad-hoc подписью без нотариального заверения Apple.
+
+## Снимки X11
+
+Окно приложения под Xvfb и Openbox, тестовый профиль. В таблице приведены
+логические ширины. Размеры файлов отражают физические пиксели.
+
+| Ширина | Масштаб | Сценарий |
+| --- | --- | --- |
+| 360 | 200% | [Светлая тема и копирование статьи](screenshots/article-360-200.png) |
+| 600 | 150% | [Список результатов](screenshots/list-600-150.png) |
+| 900 | 100% | [Три колонки](screenshots/medium-900-100.png) |
+| 1200 | 125% | [Статья 30 УК РФ и поиск](screenshots/desktop-1200-125.png) |
+| 1200 | 75% | [Уменьшенный масштаб](screenshots/wide-1200-75.png) |
+
+Для X11 smoke нужны Xvfb, xauth, xprop, Openbox, xdotool, xclip и Mesa.
+Сценарий меняет ширину окна на 360, ищет 30.2 через Ctrl+F и Enter,
+вызывает Ctrl+Shift+N и читает номер обратно из буфера X11.

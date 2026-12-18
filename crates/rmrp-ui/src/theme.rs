@@ -69,12 +69,54 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     ctx.set_style(style);
 }
 
-pub fn navigation_row(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    ui.add_sized(
-        [ui.available_width(), 34.0],
-        egui::Button::new(label).selected(active).truncate(),
-    )
-    .on_hover_text(label)
+pub const RESULT_HEIGHT: f32 = 56.;
+
+pub fn result_row(ui: &mut egui::Ui, reference: &str, title: &str, active: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), RESULT_HEIGHT),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            format!("{reference} — {title}"),
+        )
+    });
+    let style = ui.style().interact_selectable(&response, active);
+    let painter = ui.painter();
+    let accent = ui.visuals().selection.stroke;
+    let stroke = if response.has_focus() || response.hovered() || active {
+        accent
+    } else {
+        style.bg_stroke
+    };
+    painter.rect(
+        rect,
+        7,
+        style.weak_bg_fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let mut truncated = false;
+    for (text, offset, size, color) in [
+        (reference, 6., 13., accent.color),
+        (title, 26., 15., ui.visuals().text_color()),
+    ] {
+        let w = (rect.width() - 32.).max(1.);
+        let mut job =
+            egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(size), color, w);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+        let galley = ui.fonts(|fonts| fonts.layout_job(job));
+        truncated |= galley.elided;
+        painter.galley(rect.min + egui::vec2(16., offset), galley, color);
+    }
+    if truncated {
+        response.on_hover_text(format!("{reference} — {title}"))
+    } else {
+        response
+    }
 }
 
 pub fn primary(ui: &mut egui::Ui, label: &str) -> egui::Response {

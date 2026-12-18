@@ -483,84 +483,100 @@ impl App {
     }
 
     fn article_details(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(article) = &self.selected {
-                ui.heading(format!("{} — {}", article.num, article.title));
-                theme::secondary(ui, &article.doc_title);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Копировать номер").clicked() {
-                        ui.ctx().copy_text(article.num.clone());
-                    }
-                    if theme::primary(ui, "Копировать текст").clicked() {
-                        ui.ctx().copy_text(article.text.clone());
-                    }
-                });
-                let confirmed = self
-                    .calculator
-                    .articles()
-                    .iter()
-                    .find(|entry| entry.id() == article.stable_id)
-                    .and_then(|entry| entry.manual_sanction.as_ref());
-                if let Some(value) = confirmed {
-                    ui.strong(format!("Подтверждено вручную · {}", sanction_label(value)));
-                } else {
-                    theme::secondary(ui, "Санкция не подтверждена. Сверьте текст с источником.");
-                }
-                ui.add_space(8.0);
-                if ui.button("Добавить в калькулятор").clicked() {
-                    let entry = SelectedArticle::new(
-                        &article.stable_id,
-                        format!(
-                            "{} · {} — {}",
-                            article.doc_short, article.num, article.title
-                        ),
-                        &article.text,
-                    )
-                    .with_document_id(&article.doc_id);
-                    self.calc_message = Some(match self.calculator.add(entry) {
-                        Ok(()) => {
-                            self.calc_confirm_concurrent = false;
-                            "Статья добавлена в калькулятор.".into()
+        egui::ScrollArea::vertical()
+            .id_salt(("detail", self.selected.as_ref().map(|a| &a.stable_id)))
+            .show(ui, |ui| {
+                if let Some(article) = &self.selected {
+                    ui.heading(format!("{} — {}", article.num, article.title));
+                    theme::secondary(ui, &article.doc_title);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button("Копировать номер")
+                            .on_hover_text("Ctrl / Cmd + Shift + N")
+                            .clicked()
+                            || ui.input_mut(|input| {
+                                input.consume_key(
+                                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                    egui::Key::N,
+                                )
+                            })
+                        {
+                            ui.ctx().copy_text(article.num.clone());
                         }
-                        Err(_) => "Статья уже добавлена или не имеет устойчивого ID.".into(),
+                        if theme::primary(ui, "Копировать текст").clicked() {
+                            ui.ctx().copy_text(article.text.clone());
+                        }
                     });
-                }
-                let bookmarked = self
-                    .favorites
-                    .iter()
-                    .any(|f| f.stable_id == article.stable_id);
-                if ui
-                    .button(if bookmarked {
-                        "Убрать из избранного"
+                    let confirmed = self
+                        .calculator
+                        .articles()
+                        .iter()
+                        .find(|entry| entry.id() == article.stable_id)
+                        .and_then(|entry| entry.manual_sanction.as_ref());
+                    if let Some(value @ (Sanction::Fine { .. } | Sanction::Detention { .. })) =
+                        confirmed
+                    {
+                        ui.strong(format!("Подтверждено вручную · {}", sanction_label(value)));
                     } else {
-                        "В избранное"
-                    })
-                    .clicked()
-                {
-                    toggle_favorite(&mut self.favorites, &article.stable_id);
+                        theme::secondary(
+                            ui,
+                            "Санкция не подтверждена. Сверьте текст с источником.",
+                        );
+                    }
+                    ui.add_space(8.0);
+                    let added = self
+                        .calculator
+                        .articles()
+                        .iter()
+                        .any(|entry| entry.id() == article.stable_id);
+                    if !added && ui.button("Добавить в калькулятор").clicked() {
+                        let entry = SelectedArticle::new(
+                            &article.stable_id,
+                            format!(
+                                "{} · {} — {}",
+                                article.doc_short, article.num, article.title
+                            ),
+                            &article.text,
+                        )
+                        .with_document_id(&article.doc_id);
+                        self.calc_message = Some(match self.calculator.add(entry) {
+                            Ok(()) => {
+                                self.calc_confirm_concurrent = false;
+                                "Статья добавлена в калькулятор.".into()
+                            }
+                            Err(_) => "Статья уже добавлена или не имеет устойчивого ID.".into(),
+                        });
+                    }
+                    let bookmarked = self
+                        .favorites
+                        .iter()
+                        .any(|f| f.stable_id == article.stable_id);
+                    if ui
+                        .button(if bookmarked {
+                            "Убрать из избранного"
+                        } else {
+                            "В избранное"
+                        })
+                        .clicked()
+                    {
+                        toggle_favorite(&mut self.favorites, &article.stable_id);
+                    }
+                    if added && ui.button("Перейти к проверке").clicked() {
+                        self.section = Section::Calculator;
+                    }
+                    ui.separator();
+                    ui.label(&article.text);
+                    if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
+                        ui.hyperlink_to("Оригинальная публикация", &doc.url);
+                    }
+                } else {
+                    ui.heading("Выберите статью");
+                    theme::secondary(
+                        ui,
+                        "Откройте строку списка для чтения и копирования. Ctrl / Cmd + F — поиск.",
+                    );
                 }
-                if self
-                    .calculator
-                    .articles()
-                    .iter()
-                    .any(|entry| entry.id() == article.stable_id)
-                    && ui.button("Перейти к проверке").clicked()
-                {
-                    self.section = Section::Calculator;
-                }
-                ui.separator();
-                ui.label(&article.text);
-                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
-                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
-                }
-            } else {
-                ui.heading("Выберите статью");
-                theme::secondary(
-                    ui,
-                    "Откройте строку списка для чтения и копирования. Ctrl / Cmd + F — поиск.",
-                );
-            }
-        });
+            });
     }
 }
 
@@ -723,8 +739,8 @@ impl App {
                 if ui.button(if fullscreen { "Выйти из полноэкранного режима" } else { "Полноэкранный режим" }).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
-                ui.label(rmrp_platform::hotkey_status());
-                ui.label("F10 переключает компактный режим только в активном окне. Положение окна на Wayland контролируется оконной средой. Внешнее сочетание может вызывать --toggle-window; доступность восстановления зависит от оконной среды. Трей и нативные глобальные клавиши пока не реализованы.");
+                ui.separator();
+                ui.strong("Резервная копия");
                 ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
                 ui.label("Путь к файлу JSON:");
                 ui.text_edit_singleline(&mut self.settings_path);
@@ -815,14 +831,15 @@ impl App {
                     ui.separator();
                     match article {
                         Some(Ok(Some(result))) => {
-                            if ui
-                                .button(format!(
-                                    "{} · {} — {}",
-                                    result.article.doc_short,
-                                    result.article.num,
-                                    result.article.title
-                                ))
-                                .clicked()
+                            if theme::result_row(
+                                ui,
+                                &format!("{} · {}", result.article.doc_short, result.article.num),
+                                &result.article.title,
+                                self.selected
+                                    .as_ref()
+                                    .is_some_and(|article| article.stable_id == favorite.stable_id),
+                            )
+                            .clicked()
                             {
                                 self.selected = Some(result.article);
                                 self.details_open = true;
@@ -1177,7 +1194,7 @@ impl App {
                         .selectable_value(&mut self.category, "OOC".into(), "OOC")
                         .changed();
                     *changed |= ui
-                        .checkbox(&mut self.has_punishment, "Поле санкции заполнено")
+                        .checkbox(&mut self.has_punishment, "Есть санкция в источнике")
                         .changed();
                 });
                 if self.searching || self.search_due.is_some() {
@@ -1201,15 +1218,15 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt(self.search_generation)
                     .max_height(ui.available_height().max(168.))
-                    .show_rows(ui, 34.0, self.results.len(), |ui, range| {
+                    .show_rows(ui, theme::RESULT_HEIGHT, self.results.len(), |ui, range| {
                         for result in &self.results[range] {
                             let a = &result.article;
-                            let label = format!("{} · {} — {}", a.doc_short, a.num, a.title);
+                            let label = format!("{} · {}", a.doc_short, a.num);
                             let active = self
                                 .selected
                                 .as_ref()
                                 .is_some_and(|selected| selected.stable_id == a.stable_id);
-                            if theme::navigation_row(ui, &label, active).clicked() {
+                            if theme::result_row(ui, &label, &a.title, active).clicked() {
                                 self.selected = Some(a.clone());
                                 self.details_open = true;
                             }
@@ -1307,35 +1324,59 @@ impl eframe::App for App {
             }
         }
         let mut changed = false;
-        egui::TopBottomPanel::top("view_mode").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(if self.compact {
-                        "Обычный · F10"
-                    } else {
-                        "Компакт · F10"
-                    })
-                    .on_hover_text("F10 работает только в активном окне приложения")
-                    .clicked()
-                {
-                    self.compact = !self.compact;
-                    ctx.request_repaint();
-                }
-                if self.compact || window_settings::narrow_layout(width) {
-                    let before = self.section;
-                    egui::ComboBox::from_id_salt("compact_section")
-                        .selected_text(self.section.label())
-                        .show_ui(ui, |ui| {
-                            for section in navigation::SECTIONS {
-                                ui.selectable_value(&mut self.section, section, section.label());
-                            }
-                        });
-                    if self.section != before {
-                        self.details_open = false;
+        egui::TopBottomPanel::top("view_mode")
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.window_fill)
+                    .inner_margin(8),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(if self.compact {
+                            "Обычный · F10"
+                        } else {
+                            "Компакт · F10"
+                        })
+                        .on_hover_text("F10 работает только в активном окне приложения")
+                        .clicked()
+                    {
+                        self.compact = !self.compact;
+                        ctx.request_repaint();
                     }
-                }
+                    if self.compact || window_settings::narrow_layout(width) {
+                        let before = self.section;
+                        egui::ComboBox::from_id_salt("compact_section")
+                            .selected_text(self.section.label())
+                            .show_ui(ui, |ui| {
+                                for section in navigation::SECTIONS {
+                                    ui.selectable_value(
+                                        &mut self.section,
+                                        section,
+                                        section.label(),
+                                    );
+                                }
+                            });
+                        if self.section != before {
+                            self.details_open = false;
+                        }
+                    } else {
+                        ui.separator();
+                        theme::secondary(ui, "Ctrl / Cmd + F   Поиск");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let name = &self.profiles[self.active].name;
+                            ui.add(
+                                egui::Label::new(if name.is_empty() {
+                                    "Профиль без имени"
+                                } else {
+                                    name
+                                })
+                                .truncate(),
+                            );
+                        });
+                    }
+                });
             });
-        });
         let narrow = self.compact || window_settings::narrow_layout(width);
         if !narrow {
             egui::SidePanel::left(window_settings::navigation_id(
@@ -1351,6 +1392,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.heading("RMRP Helper");
+                    theme::secondary(ui, concat!(env!("CARGO_PKG_VERSION"), " Preview"));
                     ui.add_space(12.0);
                     for section in navigation::SECTIONS {
                         if navigation::row(ui, section, self.section == section).clicked() {
@@ -1362,6 +1404,17 @@ impl eframe::App for App {
                     }
                 });
             });
+        }
+        if self.section == Section::Favorites
+            && self.selected.as_ref().is_some_and(|article| {
+                !self
+                    .favorites
+                    .iter()
+                    .any(|f| f.stable_id == article.stable_id)
+            })
+        {
+            self.selected = None;
+            self.details_open = false;
         }
         // Keep at least 320 points for the centre. Use a separate temporary
         // panel state when constrained so resizing does not erase the user's
@@ -1391,7 +1444,7 @@ impl eframe::App for App {
                     && self.selected.is_some()
                     && matches!(self.section, Section::Laws | Section::Favorites)
                 {
-                    if ui.button("← К списку").clicked()
+                    if ui.button("К списку").clicked()
                         || ctx.input(|input| input.key_pressed(egui::Key::Escape))
                     {
                         self.details_open = false;

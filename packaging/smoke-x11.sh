@@ -52,3 +52,26 @@ wait_state hidden
 wait_state visible
 kill -0 "$app_pid"
 echo "X11 smoke passed: window shown, minimized, and restored."
+
+# Use the actual keyboard shortcuts and X selection in a narrow viewport.
+window="$(xdotool search --onlyvisible --name "$window_pattern" | head -n1)"
+xdotool windowactivate --sync "$window"
+xdotool windowsize --sync "$window" 360 640
+xdotool key --clearmodifiers ctrl+f
+sleep 0.4
+xdotool type --delay 80 '30.2'
+for _ in $(seq 1 12); do
+    sleep 0.5
+    xdotool key Return
+    sleep 0.2
+    xdotool key ctrl+shift+n
+    sleep 0.2
+    if [[ "$(timeout 2 xclip -selection clipboard -o 2>/dev/null || true)" == "30.2" ]]; then
+        xdotool key Escape F10
+        echo "X11 compact search and clipboard passed."
+        exit 0
+    fi
+    xdotool key ctrl+f
+done
+echo "Expected article number 30.2 in X11 clipboard" >&2
+exit 1

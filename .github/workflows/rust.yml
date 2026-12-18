@@ -23,13 +23,31 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Зависимости Linux
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xdotool x11-utils openbox libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xclip xdotool x11-utils openbox libgl1-mesa-dri desktop-file-utils imagemagick
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
       - name: X11 smoke test (isolated window and shortcut)
         run: xvfb-run -a bash packaging/smoke-x11.sh target/release/rmrp-ui
+
+      - name: Download verified AppImage tool
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum --check
+          chmod 755 "$RUNNER_TEMP/appimagetool"
+      - name: Build and verify Linux AppImage
+        run: |
+          bash -n packaging/build-appimage.sh
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" bash packaging/build-appimage.sh
+          (cd dist && sha256sum --check RMRP-helper-linux-x86_64.AppImage.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rmrp-helper-linux-x86_64
+          path: |
+            dist/RMRP-helper-linux-x86_64.AppImage
+            dist/RMRP-helper-linux-x86_64.AppImage.sha256
+          if-no-files-found: error
 
   check:
     strategy:
@@ -82,38 +100,10 @@ jobs:
             dist/*.dmg.sha256
           if-no-files-found: error
 
-  appimage:
-    needs: check-linux
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Зависимости AppImage
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev desktop-file-utils imagemagick
-      - name: Download verified AppImage tool
-        run: |
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum --check
-          chmod 755 "$RUNNER_TEMP/appimagetool"
-      - name: Build and verify Linux AppImage
-        run: |
-          bash -n packaging/build-appimage.sh
-          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" bash packaging/build-appimage.sh
-          (cd dist && sha256sum --check RMRP-helper-linux-x86_64.AppImage.sha256)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rmrp-helper-linux-x86_64
-          path: |
-            dist/RMRP-helper-linux-x86_64.AppImage
-            dist/RMRP-helper-linux-x86_64.AppImage.sha256
-          if-no-files-found: error
-
   # Publishing requires an explicit SHA and a fresh four-platform build.
   # All packages must belong to this exact main commit.
   graphite-preview:
-    needs: [check-linux, check, appimage]
+    needs: [check-linux, check]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview_sha == github.sha
     runs-on: ubuntu-24.04
     permissions:
