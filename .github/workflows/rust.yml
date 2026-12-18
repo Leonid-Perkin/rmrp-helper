@@ -117,13 +117,25 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - name: Require preview version
+      - name: Check one-time preview gate
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          grep -Fx 'version = "0.1.0"' Cargo.toml
+          set -euo pipefail
+          if ! grep -Fx 'version = "0.1.0"' Cargo.toml >/dev/null; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
+        if: steps.preview.outputs.publish == 'true'
         with:
           path: release-artifacts
       - name: Verify the four packages and checksums
+        if: steps.preview.outputs.publish == 'true'
         run: |
           set -euo pipefail
           for package in \
@@ -136,6 +148,7 @@ jobs:
             (cd "release-artifacts/$(dirname "$package")" && sha256sum --check "$(basename "$package").sha256")
           done
       - name: Publish v0.1.0 preview once
+        if: steps.preview.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
