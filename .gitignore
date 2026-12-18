@@ -6,3 +6,11 @@ bin/
 obj/
 .vs/
 /target/
+
+# Локальные данные пользователя и резервные копии SQLite
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+*.db
+*.db-*

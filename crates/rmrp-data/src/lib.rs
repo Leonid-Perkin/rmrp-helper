@@ -3,13 +3,14 @@
 //! Use [`Dataset::embedded`] to parse the bundled JSON, then [`import`] to
 //! replace the contents of a SQLite connection atomically. [`search`] performs
 //! case-insensitive Unicode substring matching in article text, number or title.
-use rusqlite::{params, Connection, OptionalExtension};
+mod identity;
+mod storage;
+
+pub use identity::{historical_article_ids, historical_stable_id};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashSet,
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, fmt, path::PathBuf};
+pub use storage::{open_database, open_database_with_backup};
 
 const EMBEDDED: &str = include_str!("../../../rmrp_data.json");
 
@@ -19,6 +20,11 @@ pub enum Error {
     Sql(rusqlite::Error),
     InvalidData(String),
     Io(std::io::Error),
+    /// An error after a verified pre-migration snapshot was written.
+    Migration {
+        backup: PathBuf,
+        source: Box<Error>,
+    },
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -27,10 +33,27 @@ impl fmt::Display for Error {
             Self::Sql(e) => write!(f, "SQLite: {e}"),
             Self::InvalidData(e) => write!(f, "invalid data: {e}"),
             Self::Io(e) => write!(f, "I/O: {e}"),
+            Self::Migration { backup, source } => {
+                write!(
+                    f,
+                    "migration failed ({source}); pre-migration backup: {}",
+                    backup.display()
+                )
+            }
         }
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Json(e) => Some(e),
+            Self::Sql(e) => Some(e),
+            Self::Io(e) => Some(e),
+            Self::Migration { source, .. } => Some(source.as_ref()),
+            Self::InvalidData(_) => None,
+        }
+    }
+}
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Self::Json(e)
@@ -62,6 +85,11 @@ pub struct Document {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Article {
+    /// Persistent, globally unique identifier. Not derived from mutable
+    /// content or the current source index. Carry it forward with revisions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stable_id: String,
+    /// Original source ID, which is not necessarily unique.
     pub id: String,
     pub doc_id: String,
     pub doc_title: String,
@@ -81,9 +109,14 @@ pub struct Dataset {
     pub articles: Vec<Article>,
 }
 impl Dataset {
-    /// Parse JSON, accepting an optional UTF-8 BOM, and validate document links.
+    /// Parse JSON (optionally with a UTF-8 BOM) and validate links and identity.
+    /// Prefer explicit `stableId`; unlabelled entries can only be resolved from
+    /// the frozen historical corpus. New entries must carry their own ID.
     pub fn from_json(json: &str) -> Result<Self> {
-        let data: Self = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
+        let mut data: Self = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
+        if data.articles.iter().any(|a| a.stable_id.is_empty()) {
+            identity::attach_historical_ids(data.articles.iter_mut().enumerate())?;
+        }
         data.validate()?;
         Ok(data)
     }
@@ -100,6 +133,7 @@ impl Dataset {
                 )));
             }
         }
+        let mut article_ids = HashSet::with_capacity(self.articles.len());
         for (index, article) in self.articles.iter().enumerate() {
             if !ids.contains(article.doc_id.as_str()) {
                 return Err(Error::InvalidData(format!(
@@ -107,44 +141,61 @@ impl Dataset {
                     article.doc_id
                 )));
             }
+            if !identity::valid_stable_id(&article.stable_id)
+                || !article_ids.insert(article.stable_id.as_str())
+            {
+                return Err(Error::InvalidData(format!(
+                    "invalid or duplicate stable ID at article {index}: {:?}",
+                    article.stable_id
+                )));
+            }
         }
         Ok(())
     }
 }
 
-/// An article and its zero-based source array index. Together with the document
-/// ID this distinguishes duplicates within an import, but can change if the
-/// source array is reordered or articles are inserted or removed.
+/// An article and its zero-based source array index. Use
+/// `article.stable_id`, not `source_index`, as a persistent identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResult {
     pub source_index: usize,
     pub article: Article,
 }
 
-/// Replace imported data atomically. Existing unrelated SQLite tables are untouched.
+impl SearchResult {
+    pub fn stable_id(&self) -> &str {
+        &self.article.stable_id
+    }
+}
+
+/// Explicitly replace imported data atomically. For a legacy persistent
+/// database, call [`open_database`] first to migrate it with a backup.
+/// A replacement is refused if external tables reference the imported tables.
 pub fn import(conn: &mut Connection, data: &Dataset) -> Result<()> {
     data.validate()?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    let tx = conn.transaction()?;
-    create_tables(&tx)?;
-    let indexed = has_fts(&tx)?;
-    if indexed {
-        validate_fts(&tx)?;
-    }
-    replace_data(&tx, data)?;
-    if !indexed {
-        rebuild_fts(&tx)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match storage::layout(&tx)? {
+        storage::Layout::Fresh => storage::initialize(&tx, data)?,
+        storage::Layout::Current => {
+            storage::validate_current(&tx)?;
+            storage::guard_replacement(&tx)?;
+            replace_data(&tx, data)?;
+        }
+        storage::Layout::Legacy { .. } => {
+            return Err(Error::InvalidData(
+                "legacy database; migrate it using open_database before import".into(),
+            ));
+        }
     }
     tx.commit()?;
     Ok(())
 }
 
-fn create_tables(conn: &Connection) -> Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS rmrp_documents (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS rmrp_articles (doc_id TEXT NOT NULL REFERENCES rmrp_documents(id), source_index INTEGER NOT NULL, data TEXT NOT NULL, search_text TEXT NOT NULL, search_num TEXT NOT NULL, search_title TEXT NOT NULL, PRIMARY KEY(doc_id, source_index));
-    ")?;
-    Ok(())
-}
+const DOCS_TABLE: &str =
+    "CREATE TABLE rmrp_documents (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)";
+const ARTICLES_TABLE: &str =
+    "CREATE TABLE rmrp_articles (doc_id TEXT NOT NULL REFERENCES rmrp_documents(id), source_index INTEGER NOT NULL, data TEXT NOT NULL, search_text TEXT NOT NULL, search_num TEXT NOT NULL, search_title TEXT NOT NULL, PRIMARY KEY(doc_id, source_index))";
 
 fn replace_data(tx: &Connection, data: &Dataset) -> Result<()> {
     tx.execute_batch("DELETE FROM rmrp_articles; DELETE FROM rmrp_documents;")?;
@@ -154,6 +205,7 @@ fn replace_data(tx: &Connection, data: &Dataset) -> Result<()> {
             docs.execute(params![doc.id, serde_json::to_string(doc)?])?;
         }
         let mut articles = tx.prepare("INSERT INTO rmrp_articles (doc_id, source_index, data, search_text, search_num, search_title) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut identities = tx.prepare(storage::INSERT_ID)?;
         for (index, article) in data.articles.iter().enumerate() {
             let index =
                 i64::try_from(index).map_err(|_| Error::InvalidData("too many articles".into()))?;
@@ -165,6 +217,7 @@ fn replace_data(tx: &Connection, data: &Dataset) -> Result<()> {
                 normalize(&article.num),
                 normalize(&article.title)
             ])?;
+            identities.execute(params![article.doc_id, index, article.stable_id])?;
         }
     }
     Ok(())
@@ -196,14 +249,6 @@ fn schema_sql(sql: &str) -> String {
         .to_ascii_lowercase()
         .trim_end_matches(';')
         .replace("ifnotexists", "")
-}
-
-fn has_fts(conn: &Connection) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1 COLLATE NOCASE)",
-        ["rmrp_fts"],
-        |r| r.get(0),
-    )?)
 }
 
 fn validate_fts(conn: &Connection) -> Result<()> {
@@ -241,20 +286,19 @@ fn validate_fts(conn: &Connection) -> Result<()> {
 
 // Only create a new index; never overwrite a pre-existing object with this name.
 // The indexed columns are pre-normalized in Rust (SQLite lower() is ASCII-only).
-fn rebuild_fts(conn: &Connection) -> Result<()> {
-    if has_fts(conn)? {
-        return Err(Error::InvalidData("conflicting rmrp_fts object".into()));
-    }
+fn rebuild_fts(conn: &Connection, normalize_existing: bool) -> Result<()> {
     // Validate and normalize the authoritative article JSON, not the old search cache.
-    let rows = {
-        let mut stmt = conn.prepare("SELECT rowid, data FROM rmrp_articles")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    for (rowid, json) in rows {
-        let article: Article = serde_json::from_str(&json)?;
-        conn.execute("UPDATE rmrp_articles SET search_text=?1, search_num=?2, search_title=?3 WHERE rowid=?4",
-            params![normalize(&article.text), normalize(&article.num), normalize(&article.title), rowid])?;
+    if normalize_existing {
+        let rows = {
+            let mut stmt = conn.prepare("SELECT rowid, data FROM rmrp_articles")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (rowid, json) in rows {
+            let article: Article = serde_json::from_str(&json)?;
+            conn.execute("UPDATE rmrp_articles SET search_text=?1, search_num=?2, search_title=?3 WHERE rowid=?4",
+                params![normalize(&article.text), normalize(&article.num), normalize(&article.title), rowid])?;
+        }
     }
     conn.execute_batch(FTS_TABLE)?;
     conn.execute_batch(
@@ -279,76 +323,6 @@ pub fn open_default() -> Result<Connection> {
     open_database(default_database_path()?)
 }
 
-/// Open or create a persistent database. Migrations and the initial import are
-/// atomic. Existing databases are checked before any schema/data writes; errors
-/// are returned without deleting, replacing, or silently rebuilding the file.
-/// Existing databases created by `import` are adopted without reimporting.
-pub fn open_database(path: impl AsRef<Path>) -> Result<Connection> {
-    let path = path.as_ref();
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut conn = Connection::open(path)?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-    if check != "ok" {
-        return Err(Error::InvalidData(format!("SQLite quick_check: {check}")));
-    }
-    if conn
-        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
-        .optional()?
-        .is_some()
-    {
-        return Err(Error::InvalidData("SQLite foreign key violation".into()));
-    }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let has_meta: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rmrp_meta')",
-        [],
-        |r| r.get(0),
-    )?;
-    if has_meta {
-        let version: i64 =
-            tx.query_row("SELECT version FROM rmrp_meta WHERE id=1", [], |r| r.get(0))?;
-        if version != 1 && version != 2 {
-            return Err(Error::InvalidData(format!(
-                "unsupported database schema version: {version}"
-            )));
-        }
-        // Check expected columns before accepting the database.
-        tx.prepare("SELECT id, data FROM rmrp_documents LIMIT 0")?;
-        tx.prepare("SELECT doc_id, source_index, data, search_text, search_num, search_title FROM rmrp_articles LIMIT 0")?;
-        if version == 1 {
-            rebuild_fts(&tx)?;
-            tx.execute("UPDATE rmrp_meta SET version=2 WHERE id=1", [])?;
-        } else {
-            validate_fts(&tx)?;
-        }
-    } else {
-        let docs: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rmrp_documents')", [], |r| r.get(0))?;
-        let articles: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rmrp_articles')", [], |r| r.get(0))?;
-        if docs != articles {
-            return Err(Error::InvalidData("incomplete legacy schema".into()));
-        }
-        if docs {
-            tx.prepare("SELECT id, data FROM rmrp_documents LIMIT 0")?;
-            tx.prepare("SELECT doc_id, source_index, data, search_text, search_num, search_title FROM rmrp_articles LIMIT 0")?;
-        } else {
-            let data = Dataset::embedded()?;
-            create_tables(&tx)?;
-            replace_data(&tx, &data)?;
-        }
-        if has_fts(&tx)? {
-            validate_fts(&tx)?;
-        } else {
-            rebuild_fts(&tx)?;
-        }
-        tx.execute_batch("CREATE TABLE rmrp_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT INTO rmrp_meta VALUES (1, 2);")?;
-    }
-    tx.commit()?;
-    Ok(conn)
-}
-
 /// Retrieve all documents in source order. The stored count is source metadata,
 /// not necessarily the actual number of articles.
 pub fn documents(conn: &Connection) -> Result<Vec<Document>> {
@@ -364,21 +338,69 @@ pub fn documents(conn: &Connection) -> Result<Vec<Document>> {
 /// Search by literal substring (not SQL wildcards), optionally within a document.
 /// An empty query matches all articles; results retain the source order.
 pub fn search(conn: &Connection, query: &str, doc_id: Option<&str>) -> Result<Vec<SearchResult>> {
-    let mut stmt = conn.prepare("SELECT source_index, data FROM rmrp_articles WHERE (?1 IS NULL OR doc_id = ?1) AND (instr(search_text, ?2) > 0 OR instr(search_num, ?2) > 0 OR instr(search_title, ?2) > 0) ORDER BY source_index")?;
-    let rows = stmt.query_map(params![doc_id, normalize(query)], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (index, json) = row?;
-        let source_index = usize::try_from(index)
-            .map_err(|_| Error::InvalidData(format!("invalid source index: {index}")))?;
-        out.push(SearchResult {
-            source_index,
-            article: serde_json::from_str(&json)?,
-        });
+    let mut stmt = conn.prepare(
+        "SELECT a.source_index, a.data, i.stable_id FROM rmrp_articles a
+        LEFT JOIN rmrp_article_ids i USING(doc_id, source_index)
+        WHERE (?1 IS NULL OR a.doc_id=?1)
+        AND (instr(search_text, ?2) > 0 OR instr(search_num, ?2) > 0 OR instr(search_title, ?2) > 0)
+        ORDER BY a.source_index",
+    )?;
+    let mut rows = stmt.query(params![doc_id, normalize(query)])?;
+    read_results(&mut rows)
+}
+
+fn read_result(row: &rusqlite::Row<'_>) -> Result<SearchResult> {
+    let index: i64 = row.get(0)?;
+    let source_index = usize::try_from(index)
+        .map_err(|_| Error::InvalidData(format!("invalid source index: {index}")))?;
+    let mut article: Article = serde_json::from_str(&row.get::<_, String>(1)?)?;
+    let stable_id: String = row.get(2)?;
+    if !identity::valid_stable_id(&stable_id)
+        || (!article.stable_id.is_empty() && article.stable_id != stable_id)
+    {
+        return Err(Error::InvalidData(format!(
+            "inconsistent stable ID at source index {index}"
+        )));
     }
-    Ok(out)
+    article.stable_id = stable_id;
+    Ok(SearchResult {
+        source_index,
+        article,
+    })
+}
+
+fn read_results(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<SearchResult>> {
+    let mut results = Vec::new();
+    while let Some(row) = rows.next()? {
+        results.push(read_result(row)?);
+    }
+    Ok(results)
+}
+
+/// Fetch an article by its persistent ID without relying on search rank or
+/// source order. Returns `None` if the ID is not in this database.
+pub fn article_by_stable_id(conn: &Connection, stable_id: &str) -> Result<Option<SearchResult>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.source_index, a.data, i.stable_id FROM rmrp_article_ids i
+        JOIN rmrp_articles a USING(doc_id, source_index) WHERE i.stable_id=?1",
+    )?;
+    let mut rows = stmt.query([stable_id])?;
+    rows.next()?.map(read_result).transpose()
+}
+
+/// Browse the first articles without loading the complete database into memory.
+pub fn list_articles(
+    conn: &Connection,
+    doc_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchResult>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.source_index, a.data, i.stable_id FROM rmrp_articles a
+         LEFT JOIN rmrp_article_ids i ON i.doc_id=a.doc_id AND i.source_index=a.source_index
+         WHERE (?1 IS NULL OR a.doc_id=?1) ORDER BY a.source_index LIMIT ?2",
+    )?;
+    let mut rows = stmt.query(params![doc_id, limit.min(1000) as i64])?;
+    read_results(&mut rows)
 }
 
 /// Full-text token search. All alphanumeric tokens must match; punctuation is
@@ -409,51 +431,106 @@ pub fn search_fts(
     }
     let expression = tokens.join(" AND ");
     let mut stmt = conn.prepare(
-        "SELECT a.source_index, a.data FROM rmrp_fts
+        "SELECT a.source_index, a.data, i.stable_id FROM rmrp_fts
         JOIN rmrp_articles a ON a.rowid=rmrp_fts.rowid
+        LEFT JOIN rmrp_article_ids i ON i.doc_id=a.doc_id AND i.source_index=a.source_index
         WHERE rmrp_fts MATCH ?1 AND (?2 IS NULL OR a.doc_id=?2)
         ORDER BY (a.search_num = ?3) DESC, bm25(rmrp_fts, 1.0, 3.0, 2.0), a.source_index
         LIMIT ?4",
     )?;
-    let rows = stmt.query_map(
-        params![
-            expression,
-            doc_id,
-            normalized.trim(),
-            limit.min(1000) as i64
-        ],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-    )?;
-    let mut results = Vec::new();
-    for row in rows {
-        let (index, json) = row?;
-        results.push(SearchResult {
-            source_index: usize::try_from(index)
-                .map_err(|_| Error::InvalidData(format!("invalid source index: {index}")))?,
-            article: serde_json::from_str(&json)?,
-        });
-    }
-    Ok(results)
+    let mut rows = stmt.query(params![
+        expression,
+        doc_id,
+        normalized.trim(),
+        limit.min(1000) as i64
+    ])?;
+    read_results(&mut rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        collections::{HashMap, HashSet},
+        path::Path,
+    };
+
+    pub(crate) fn legacy_db(
+        path: &Path,
+        data: &Dataset,
+        version: Option<i64>,
+        fts: bool,
+    ) -> Connection {
+        let mut conn = Connection::open(path).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(DOCS_TABLE).unwrap();
+        tx.execute_batch(ARTICLES_TABLE).unwrap();
+        for doc in &data.documents {
+            tx.execute(
+                "INSERT INTO rmrp_documents VALUES (?1, ?2)",
+                params![doc.id, serde_json::to_string(doc).unwrap()],
+            )
+            .unwrap();
+        }
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO rmrp_articles VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+                .unwrap();
+            for (index, article) in data.articles.iter().enumerate() {
+                let mut legacy = article.clone();
+                legacy.stable_id.clear();
+                insert
+                    .execute(params![
+                        article.doc_id,
+                        index as i64,
+                        serde_json::to_string(&legacy).unwrap(),
+                        normalize(&article.text),
+                        normalize(&article.num),
+                        normalize(&article.title)
+                    ])
+                    .unwrap();
+            }
+        }
+        if fts {
+            rebuild_fts(&tx, false).unwrap();
+        }
+        if let Some(version) = version {
+            tx.execute_batch("CREATE TABLE rmrp_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);").unwrap();
+            tx.execute("INSERT INTO rmrp_meta VALUES (1, ?1)", [version])
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        conn
+    }
+
+    fn version(conn: &Connection) -> i64 {
+        conn.query_row("SELECT version FROM rmrp_meta WHERE id=1", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn no_backups(path: &Path) -> bool {
+        std::fs::read_dir(path.parent().unwrap()).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".pre-v3-")
+        })
+    }
 
     #[test]
     fn migration_rejects_conflicting_table_without_changing_data() {
         let path = test_path("fts-conflict");
-        let mut conn = Connection::open(&path).unwrap();
         let mut data = Dataset::embedded().unwrap();
         data.articles.truncate(1);
-        import(&mut conn, &data).unwrap();
+        let mut conn = legacy_db(&path, &data, Some(1), false);
         conn.execute_batch(
-            "DROP TRIGGER rmrp_fts_insert; DROP TRIGGER rmrp_fts_delete;
-            DROP TRIGGER rmrp_fts_update; DROP TABLE rmrp_fts;
-            CREATE TABLE rmrp_fts (value TEXT);
-            INSERT INTO rmrp_fts VALUES ('do not overwrite');
-            CREATE TABLE rmrp_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
-            INSERT INTO rmrp_meta VALUES (1, 1);",
+            "CREATE TABLE rmrp_fts (value TEXT);
+            INSERT INTO rmrp_fts VALUES ('do not overwrite');",
         )
         .unwrap();
         assert!(import(&mut conn, &data).is_err());
@@ -470,13 +547,14 @@ mod tests {
                 .unwrap(),
             1
         );
-        assert_eq!(search(&conn, "", None).unwrap().len(), 1);
+        assert_eq!(count(&conn, "rmrp_articles"), 1);
+        assert!(no_backups(&path));
         drop(conn);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
-    fn v2_rejects_missing_trigger_and_wrong_table_type() {
+    fn current_rejects_missing_trigger_and_wrong_table_type() {
         for trigger in ["rmrp_fts_insert", "rmrp_fts_delete", "rmrp_fts_update"] {
             let path = test_path(trigger);
             let conn = open_database(&path).unwrap();
@@ -499,8 +577,44 @@ mod tests {
     }
 
     #[test]
-    fn fts_migrates_v1_reopens_and_ranks_numbers() {
+    fn fts_migrates_v1_and_rebuilds_stale_search_cache() {
         let path = test_path("fts-migration");
+        let mut data = Dataset::embedded().unwrap();
+        data.articles.truncate(3);
+        let conn = legacy_db(&path, &data, Some(1), false);
+        conn.execute(
+            "UPDATE rmrp_articles SET search_text='устаревший индекс'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let (conn, backup) = open_database_with_backup(&path).unwrap();
+        assert_eq!(version(&conn), 3);
+        let backup = Connection::open(backup.unwrap()).unwrap();
+        assert_eq!(version(&backup), 1);
+        assert_eq!(
+            backup
+                .query_row(
+                    "SELECT search_text FROM rmrp_articles WHERE source_index=0",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "устаревший индекс"
+        );
+        assert!(!search_fts(&conn, "законодательство", None, 10)
+            .unwrap()
+            .is_empty());
+        assert!(search_fts(&conn, "устаревший", None, 10)
+            .unwrap()
+            .is_empty());
+        drop((conn, backup));
+        assert!(open_database_with_backup(&path).unwrap().1.is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn fts_normalizes_queries_ranks_numbers_and_tracks_rows() {
         let mut data = Dataset::embedded().unwrap();
         data.articles.truncate(3);
         for article in &mut data.articles {
@@ -510,23 +624,8 @@ mod tests {
         data.articles[0].num = "12.3".into();
         data.articles[1].num = "12".into();
         data.articles[2].num = "12.30".into();
-        let mut conn = Connection::open(&path).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         import(&mut conn, &data).unwrap();
-        conn.execute_batch(
-            "DROP TRIGGER rmrp_fts_insert; DROP TRIGGER rmrp_fts_update;
-            DROP TRIGGER rmrp_fts_delete; DROP TABLE rmrp_fts;
-            CREATE TABLE rmrp_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
-            INSERT INTO rmrp_meta VALUES (1, 1);
-            UPDATE rmrp_articles SET search_text='устаревший индекс';",
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open_database(&path).unwrap();
-        assert_eq!(
-            conn.query_row("SELECT version FROM rmrp_meta", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
         assert_eq!(search_fts(&conn, "Еж СЪЕМКА", None, 10).unwrap().len(), 3);
         // A decomposed combining acute currently splits the FTS query token.
         assert!(search_fts(&conn, "е\u{301}ж", None, 10).unwrap().is_empty());
@@ -542,8 +641,6 @@ mod tests {
         assert!(search_fts(&conn, "еж", Some("missing"), 10)
             .unwrap()
             .is_empty());
-        drop(conn);
-        let conn = open_database(&path).unwrap();
         assert_eq!(search_fts(&conn, "ЁЖ", None, 10).unwrap().len(), 3);
         conn.execute(
             "UPDATE rmrp_articles SET search_text='уникальноеслово' WHERE source_index=1",
@@ -556,7 +653,15 @@ mod tests {
                 .len(),
             1
         );
-        conn.execute("INSERT INTO rmrp_articles SELECT doc_id, 9999, data, search_text, search_num, search_title FROM rmrp_articles WHERE source_index=1", []).unwrap();
+        let mut extra = data.articles[1].clone();
+        extra.stable_id = "extra".into();
+        conn.execute("INSERT INTO rmrp_articles (doc_id, source_index, data, search_text, search_num, search_title) VALUES (?1, 9999, ?2, 'уникальноеслово', '', '')",
+            params![extra.doc_id, serde_json::to_string(&extra).unwrap()]).unwrap();
+        conn.execute(
+            "INSERT INTO rmrp_article_ids VALUES (?1, 9999, 'extra')",
+            [&extra.doc_id],
+        )
+        .unwrap();
         assert_eq!(
             search_fts(&conn, "уникальноеслово", None, 10)
                 .unwrap()
@@ -566,11 +671,9 @@ mod tests {
         conn.execute("DELETE FROM rmrp_articles WHERE source_index=0", [])
             .unwrap();
         assert_eq!(search_fts(&conn, "еж", None, 10).unwrap().len(), 1);
-        drop(conn);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    fn test_path(name: &str) -> PathBuf {
+    pub(crate) fn test_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "rmrp-data-{}-{}-{}",
             name,
@@ -624,10 +727,10 @@ mod tests {
     #[test]
     fn legacy_import_is_adopted_and_future_version_rejected() {
         let path = test_path("legacy");
-        let mut conn = Connection::open(&path).unwrap();
         let mut data = Dataset::embedded().unwrap();
         data.articles.truncate(2);
-        import(&mut conn, &data).unwrap();
+        let mut conn = legacy_db(&path, &data, None, true);
+        assert!(import(&mut conn, &data).is_err());
         drop(conn);
         let conn = open_database(&path).unwrap();
         assert_eq!(search(&conn, "", None).unwrap().len(), 2);
@@ -660,6 +763,266 @@ mod tests {
         );
         import(&mut conn, &data).unwrap();
         assert_eq!(search(&conn, "", None).unwrap().len(), 3293);
+    }
+
+    #[test]
+    fn historical_catalog_covers_every_collision_without_merging() {
+        let data = Dataset::embedded().unwrap();
+        let mut legacy_groups = HashMap::<_, Vec<_>>::new();
+        let mut structural_groups = HashMap::<_, Vec<_>>::new();
+        let mut title_groups = HashMap::<_, Vec<_>>::new();
+        let mut ids = HashSet::new();
+        for (i, a) in data.articles.iter().enumerate() {
+            assert!(ids.insert(a.stable_id.as_str()));
+            assert_eq!(
+                historical_stable_id(&a.doc_id, i).unwrap(),
+                Some(a.stable_id.as_str())
+            );
+            legacy_groups.entry((&a.doc_id, &a.id)).or_default().push(a);
+            structural_groups
+                .entry((&a.doc_id, &a.id, &a.num, &a.chapter))
+                .or_default()
+                .push(a);
+            title_groups
+                .entry((&a.doc_id, &a.id, &a.num, &a.chapter, &a.title))
+                .or_default()
+                .push(a);
+        }
+        let totals = |sizes: Vec<usize>| (sizes.len(), sizes.iter().map(|n| n - 1).sum::<usize>());
+        let dup_sizes =
+            |groups: Vec<&Vec<_>>| groups.iter().map(|v| v.len()).filter(|n| *n > 1).collect();
+        assert_eq!(ids.len(), 3293);
+        assert_eq!(
+            totals(dup_sizes(legacy_groups.values().collect())),
+            (48, 83)
+        );
+        assert_eq!(
+            totals(dup_sizes(structural_groups.values().collect())),
+            (37, 66)
+        );
+        assert_eq!(totals(dup_sizes(title_groups.values().collect())), (4, 4));
+        assert_eq!(
+            title_groups
+                .values()
+                .filter(|v| v.iter().any(|a| a.text != v[0].text))
+                .count(),
+            3
+        );
+        for ((doc, old_id), rows) in legacy_groups {
+            assert_eq!(
+                historical_article_ids(doc, old_id).unwrap(),
+                rows.iter()
+                    .map(|a| a.stable_id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let mut identical_a = data.articles[879].clone();
+        let mut identical_b = data.articles[882].clone();
+        assert_eq!(identical_a.id, "fz_zot_24_08");
+        assert_ne!(identical_a.stable_id, identical_b.stable_id);
+        identical_a.stable_id.clear();
+        identical_b.stable_id.clear();
+        assert_eq!(identical_a, identical_b);
+        assert_eq!(historical_stable_id("not the document", 879).unwrap(), None);
+    }
+
+    #[test]
+    fn carried_ids_survive_permutation_insertions_and_text_changes() {
+        let original = Dataset::embedded().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        import(&mut conn, &original).unwrap();
+        let mut revised = original.clone();
+        // Edit one of each kind: ordinary row, structural collision and one
+        // of the formerly identical records; then insert a new collision.
+        for index in [0, 474, 879] {
+            revised.articles[index].text.push_str(" Проверочныйтокен");
+            revised.articles[index].title.push_str(" (поправка)");
+        }
+        let mut new = revised.articles[475].clone();
+        new.stable_id = "new-article-0001".into();
+        revised.articles.insert(0, new.clone());
+        revised.articles.reverse();
+        let round_trip = Dataset::from_json(&serde_json::to_string(&revised).unwrap()).unwrap();
+        assert_eq!(round_trip, revised);
+        import(&mut conn, &round_trip).unwrap();
+        let all = search(&conn, "", None).unwrap();
+        assert_eq!(all.len(), 3294);
+        assert_eq!(
+            all.iter().map(|r| &r.article).collect::<Vec<_>>(),
+            revised.articles.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            search_fts(&conn, "Проверочныйтокен", None, 10)
+                .unwrap()
+                .len(),
+            3
+        );
+        for old_index in [0, 474, 475, 879, 882] {
+            let old = &original.articles[old_index];
+            let new = article_by_stable_id(&conn, &old.stable_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(new.stable_id(), old.stable_id);
+            assert_ne!(new.source_index, old_index);
+            assert_eq!(new.article.id, old.id);
+        }
+        assert_eq!(
+            article_by_stable_id(&conn, &new.stable_id)
+                .unwrap()
+                .unwrap()
+                .article,
+            new
+        );
+        assert!(article_by_stable_id(&conn, "unknown").unwrap().is_none());
+        revised.articles[0].stable_id = revised.articles[1].stable_id.clone();
+        assert!(import(&mut conn, &revised).is_err());
+        assert_eq!(search(&conn, "", None).unwrap(), all);
+    }
+
+    #[test]
+    fn v2_migrates_all_rows_and_preserves_a_wal_snapshot_without_reimport() {
+        let path = test_path("v2-wal");
+        let data = Dataset::embedded().unwrap();
+        let legacy = legacy_db(&path, &data, Some(2), true);
+        assert_eq!(
+            legacy
+                .query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        legacy.execute_batch("PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE user_note (note TEXT, doc TEXT, slot INTEGER,
+                FOREIGN KEY(doc, slot) REFERENCES rmrp_articles(doc_id, source_index) ON DELETE CASCADE);
+            INSERT INTO user_note SELECT 'stored only in WAL', doc_id, source_index
+                FROM rmrp_articles WHERE source_index=879;").unwrap();
+        let wal = path.with_file_name("db.sqlite-wal");
+        assert!(std::fs::metadata(wal).unwrap().len() > 32);
+        let old_identity = |conn: &Connection| {
+            conn.query_row(
+                "SELECT rowid, data FROM rmrp_articles WHERE source_index=879",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+        let old_row = old_identity(&legacy);
+        let (conn, backup) = open_database_with_backup(&path).unwrap();
+        let backup_path = backup.unwrap();
+        let backup =
+            Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(version(&backup), 2);
+        assert_eq!(version(&conn), 3);
+        assert_eq!(count(&backup, "rmrp_articles"), 3293);
+        assert_eq!(old_identity(&conn), old_row);
+        assert_eq!(old_identity(&backup), old_row);
+        for db in [&backup, &conn] {
+            assert_eq!(
+                db.query_row("SELECT note FROM user_note", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "stored only in WAL"
+            );
+        }
+        assert!(!backup_path.with_file_name("backup.sqlite3-wal").exists());
+        assert!(backup.prepare("SELECT * FROM rmrp_article_ids").is_err());
+        assert_eq!(documents(&conn).unwrap(), data.documents);
+        let migrated = search(&conn, "", None).unwrap();
+        assert_eq!(
+            migrated.into_iter().map(|r| r.article).collect::<Vec<_>>(),
+            data.articles
+        );
+        let (mut second, no_backup) = open_database_with_backup(&path).unwrap();
+        assert!(no_backup.is_none());
+        assert!(import(&mut second, &data).is_err());
+        assert_eq!(count(&second, "user_note"), 1);
+        drop(second);
+        drop((conn, legacy, backup));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn v2_matches_reordered_distinct_collisions_by_verified_content() {
+        let path = test_path("v2-reordered");
+        let mut data = Dataset::embedded().unwrap();
+        data.articles = [1261, 475, 842, 1260, 474, 836]
+            .iter()
+            .map(|i| data.articles[*i].clone())
+            .collect();
+        drop(legacy_db(&path, &data, Some(2), true));
+        let (conn, backup) = open_database_with_backup(&path).unwrap();
+        assert!(backup.unwrap().is_file());
+        assert_eq!(
+            search(&conn, "", None)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.article)
+                .collect::<Vec<_>>(),
+            data.articles
+        );
+        drop(conn);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn v2_refuses_unverifiable_identities_without_writes() {
+        let original = Dataset::embedded().unwrap();
+        let mut partial = original.clone();
+        partial.articles = [879, 882]
+            .iter()
+            .map(|i| original.articles[*i].clone())
+            .collect();
+        let mut edited = original;
+        edited.articles.truncate(3);
+        edited.articles[0].text.push_str(" local notes");
+        for (name, data, error) in [
+            ("v2-ambiguous", partial, "indistinguishable historical rows"),
+            ("v2-unverified", edited, "no verified historical identity"),
+        ] {
+            let path = test_path(name);
+            drop(legacy_db(&path, &data, Some(2), true));
+            let bytes = std::fs::read(&path).unwrap();
+            let err = open_database(&path).unwrap_err();
+            assert!(err.to_string().contains(error), "{err}");
+            assert!(no_backups(&path));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn late_migration_error_rolls_back_schema_and_data_but_keeps_backup() {
+        let path = test_path("migration-rollback");
+        let mut data = Dataset::embedded().unwrap();
+        data.articles.truncate(3);
+        let legacy = legacy_db(&path, &data, None, false);
+        legacy.execute_batch("CREATE TABLE rmrp_meta (id INTEGER PRIMARY KEY, version INTEGER CHECK (version<=2));
+            INSERT INTO rmrp_meta VALUES (1, 1);
+            UPDATE rmrp_articles SET search_text='old-cache';").unwrap();
+        drop(legacy);
+        let bytes = std::fs::read(&path).unwrap();
+        let err = open_database(&path).unwrap_err();
+        let Error::Migration { backup, source } = err else {
+            panic!("{err}")
+        };
+        assert!(source.to_string().contains("version<=2"), "{source}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        for file in [&path, &backup] {
+            let db = Connection::open(file).unwrap();
+            assert_eq!(version(&db), 1);
+            assert_eq!(count(&db, "rmrp_articles"), 3);
+            assert!(db.prepare("SELECT * FROM rmrp_fts").is_err());
+            assert!(db.prepare("SELECT * FROM rmrp_article_ids").is_err());
+            assert_eq!(
+                db.query_row(
+                    "SELECT search_text FROM rmrp_articles WHERE source_index=0",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "old-cache"
+            );
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
