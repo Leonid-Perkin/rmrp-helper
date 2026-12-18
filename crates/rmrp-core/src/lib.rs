@@ -2,6 +2,7 @@
 //! The optional sanctions parser extracts preliminary readings of explicit text;
 //! it does not determine applicability, aggregate sanctions, or alter protocols.
 
+pub mod calculator;
 pub mod organizations;
 pub mod sanctions;
 
