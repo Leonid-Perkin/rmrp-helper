@@ -5,6 +5,11 @@ on:
     branches: [main, develop]
   pull_request:
   workflow_dispatch:
+    inputs:
+      preview_sha:
+        description: "Publish v0.2.0 Preview only for this verified main SHA (empty = build only)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -18,7 +23,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Зависимости Linux
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xdotool x11-utils openbox libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xclip xdotool x11-utils openbox libgl1-mesa-dri desktop-file-utils imagemagick
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -26,68 +31,6 @@ jobs:
       - name: X11 smoke test (isolated window and shortcut)
         run: xvfb-run -a bash packaging/smoke-x11.sh target/release/rmrp-ui
 
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, macos-15-intel, macos-15]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked
-      - name: Verify Windows executable and prepare portable package
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/rmrp-ui.exe dist/RMRP-helper-windows-x86_64.exe
-          & ./dist/RMRP-helper-windows-x86_64.exe --version
-          if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
-          & ./dist/RMRP-helper-windows-x86_64.exe --self-check
-          if ($LASTEXITCODE -ne 0) { throw 'Self-check failed' }
-          Push-Location dist
-          $hash = (Get-FileHash RMRP-helper-windows-x86_64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  RMRP-helper-windows-x86_64.exe" | Set-Content -Encoding ascii RMRP-helper-windows-x86_64.exe.sha256
-          Pop-Location
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows' && github.event_name != 'pull_request'
-        with:
-          name: rmrp-helper-windows-x86_64
-          path: |
-            dist/RMRP-helper-windows-x86_64.exe
-            dist/RMRP-helper-windows-x86_64.exe.sha256
-          if-no-files-found: error
-      - name: Package and verify non-notarized macOS DMG
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        run: |
-          bash -n packaging/build-dmg.sh
-          bash packaging/build-dmg.sh
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        with:
-          name: rmrp-helper-macos-${{ matrix.os }}
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-          if-no-files-found: error
-
-  appimage:
-    needs: check-linux
-    runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Зависимости AppImage
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev desktop-file-utils imagemagick
       - name: Download verified AppImage tool
         run: |
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -106,16 +49,69 @@ jobs:
             dist/RMRP-helper-linux-x86_64.AppImage.sha256
           if-no-files-found: error
 
-  # One-time publication of the explicitly approved first preview.
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Verify Windows executable and prepare portable package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rmrp-ui.exe dist/RMRP-helper-windows-x86_64.exe
+          & ./dist/RMRP-helper-windows-x86_64.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
+          & ./dist/RMRP-helper-windows-x86_64.exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw 'Self-check failed' }
+          Push-Location dist
+          $hash = (Get-FileHash RMRP-helper-windows-x86_64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  RMRP-helper-windows-x86_64.exe" | Set-Content -Encoding ascii RMRP-helper-windows-x86_64.exe.sha256
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: rmrp-helper-windows-x86_64
+          path: |
+            dist/RMRP-helper-windows-x86_64.exe
+            dist/RMRP-helper-windows-x86_64.exe.sha256
+          if-no-files-found: error
+      - name: Package and verify non-notarized macOS DMG
+        if: runner.os == 'macOS'
+        run: |
+          bash -n packaging/build-dmg.sh
+          bash packaging/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: rmrp-helper-macos-${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
+
+  # Publishing requires an explicit SHA and a fresh four-platform build.
   # All packages must belong to this exact main commit.
-  first-preview:
-    needs: [check-linux, check, appimage]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  graphite-preview:
+    needs: [check-linux, check]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview_sha == github.sha
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
+      pull-requests: read
     concurrency:
-      group: first-preview-v0.1.0
+      group: graphite-preview-v0.2.0
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -125,11 +121,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! grep -Fx 'version = "0.1.0"' Cargo.toml >/dev/null; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          elif gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          grep -Fx 'version = "0.2.0"' Cargo.toml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$repo/commits/$GITHUB_SHA/pulls" | jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            map(select(.merged_at and .merge_commit_sha == $sha and .base.ref == "main" and .head.ref == "develop" and .head.repo.full_name == $repo)) | first.head.sha')
+          check_run() {
+            gh api "$repo/actions/workflows/rust.yml/runs?event=$1&head_sha=$2" |
+              jq -e --arg branch "$3" '[.workflow_runs[] | select(.head_branch == $branch)] | first.conclusion == "success"'
+          }
+          check_run push "$head" develop
+          check_run pull_request "$head" develop
+          check_run push "$GITHUB_SHA" main
+          if git ls-remote --exit-code origin refs/tags/v0.2.0; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
+            test "$?" -eq 2
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/download-artifact@v4
@@ -149,23 +156,19 @@ jobs:
             test -s "release-artifacts/$package"
             (cd "release-artifacts/$(dirname "$package")" && sha256sum --check "$(basename "$package").sha256")
           done
-      - name: Publish v0.1.0 preview once
+      - name: Publish v0.2.0 preview once
         if: steps.preview.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v0.1.0 already exists; refusing to replace it."
-            exit 0
-          fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.1.0" >/dev/null 2>&1; then
-            echo "Tag v0.1.0 already exists without a release; refusing to reuse it." >&2
-            exit 1
-          fi
-          gh release create v0.1.0 --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "RMRP Helper 0.1.0 Preview" --prerelease \
-            --notes "First Rust preview: local reference, search, profiles, RP binder, favorites, reviewed sentence calculation and compact layout. Linux AppImage, portable Windows EXE, and ad-hoc signed non-notarized macOS disk images. Global shortcuts, tray, bail calculation and full GUI platform testing remain limited. Packages are built and self-checked in CI; please report issues." \
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          # Atomic create only. An existing tag (including a racing publisher) fails closed.
+          gh api --method POST "$repo/git/refs" -f ref=refs/tags/v0.2.0 -f sha="$GITHUB_SHA"
+          gh release create v0.2.0 --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "RMRP Helper 0.2.0 Preview" --prerelease \
+            --notes "Graphite Preview. Linux AppImage, portable Windows EXE and ad-hoc signed, non-notarized macOS DMGs. X11 smoke tested. Windows and Wayland GUI behavior is not verified. F10 is local to the active window. Verify sanctions manually. No automatic bail calculation." \
             release-artifacts/rmrp-helper-linux-x86_64/* \
             release-artifacts/rmrp-helper-windows-x86_64/* \
             release-artifacts/rmrp-helper-macos-macos-15-intel/* \
