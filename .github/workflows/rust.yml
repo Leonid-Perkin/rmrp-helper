@@ -18,7 +18,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Зависимости Linux
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xdotool x11-utils openbox libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev xvfb xauth xdotool x11-utils openbox libgl1-mesa-dri
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -87,7 +87,7 @@ jobs:
       - name: Зависимости AppImage
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev desktop-file-utils imagemagick
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev desktop-file-utils imagemagick
       - name: Download verified AppImage tool
         run: |
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
