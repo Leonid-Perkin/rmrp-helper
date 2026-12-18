@@ -20,12 +20,12 @@ pub fn navigation_cap(width: f32, narrow: bool) -> f32 {
     if narrow {
         (width * 0.35).max(96.0)
     } else {
-        (width - 336.0).max(96.0)
+        (width - 608.0).clamp(184.0, 360.0)
     }
 }
 
 pub fn details_cap(remaining_points: f32) -> f32 {
-    (remaining_points - 240.0).max(96.0)
+    (remaining_points - 320.0).max(288.0)
 }
 
 pub fn details_id(ctx: &egui::Context, cap: f32) -> &'static str {
@@ -287,6 +287,17 @@ mod tests {
     }
 
     #[test]
+    fn desktop_panels_leave_room_for_filters_and_actions() {
+        for width in [900., 960., 1199., 1200., 1920.] {
+            let navigation = navigation_cap(width, false);
+            let details = details_cap(width - navigation);
+            assert!(navigation >= 184.);
+            assert!(details >= 288.);
+            assert!(width - navigation - details >= 320.);
+        }
+    }
+
+    #[test]
     fn responsive_breakpoint_uses_logical_not_physical_width() {
         for (physical, zoom, expected) in [
             (1280.0, 1.0, false),
@@ -355,9 +366,9 @@ mod tests {
             "navigation_compact"
         );
         let cap = details_cap(960.0 - 350.0);
-        assert_eq!(cap, 370.0);
+        assert_eq!(cap, 290.0);
         assert_eq!(details_id(&ctx, cap), "details_constrained");
-        assert!(960.0 - 350.0 - cap >= 240.0);
+        assert!(960.0 - 350.0 - cap >= 320.0);
         assert_eq!(details_id(&ctx, details_cap(1600.0 - 350.0)), "details");
         assert_eq!(
             PanelState::load(&ctx, Id::new("navigation"))

@@ -1,3 +1,4 @@
+mod navigation;
 mod search_worker;
 mod theme;
 mod user_templates;
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Appearance {
+    system_theme: bool,
     light: bool,
     scale: f32,
     profiles: Vec<UserProfile>,
@@ -29,6 +31,7 @@ struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            system_theme: false,
             light: false,
             scale: 1.0,
             profiles: vec![UserProfile::default()],
@@ -304,6 +307,7 @@ impl Drop for WindowRequests {
 
 struct App {
     window_requests: Option<WindowRequests>,
+    system_theme: bool,
     light: bool,
     scale: f32,
     db: Option<Connection>,
@@ -363,6 +367,7 @@ impl App {
             .ok();
         let mut app = Self {
             window_requests,
+            system_theme: appearance.system_theme,
             light: appearance.light,
             scale: if appearance.scale.is_finite() {
                 appearance.scale.clamp(0.75, 2.0)
@@ -420,7 +425,8 @@ impl App {
             details_open: false,
             pending_window_apply: None,
         };
-        theme::apply(&cc.egui_ctx, app.light);
+        theme::install_fonts(&cc.egui_ctx);
+        app.apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(app.scale);
         match loaded {
             Ok((db, documents)) => {
@@ -431,6 +437,15 @@ impl App {
             Err(error) => app.error = Some(error),
         }
         app
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let light = if self.system_theme {
+            ctx.system_theme() == Some(egui::Theme::Light)
+        } else {
+            self.light
+        };
+        theme::apply(ctx, light);
     }
 
     fn load() -> Result<(Connection, Vec<Document>), String> {
@@ -456,6 +471,7 @@ impl App {
 
     fn appearance(&self) -> Appearance {
         Appearance {
+            system_theme: self.system_theme,
             light: self.light,
             scale: self.scale,
             profiles: self.profiles.clone(),
@@ -470,17 +486,26 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             if let Some(article) = &self.selected {
                 ui.heading(format!("{} — {}", article.num, article.title));
-                ui.label(&article.doc_title);
-                if theme::primary(ui, "Копировать текст").clicked() {
-                    ui.ctx().copy_text(article.text.clone());
+                theme::secondary(ui, &article.doc_title);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Копировать номер").clicked() {
+                        ui.ctx().copy_text(article.num.clone());
+                    }
+                    if theme::primary(ui, "Копировать текст").clicked() {
+                        ui.ctx().copy_text(article.text.clone());
+                    }
+                });
+                let confirmed = self
+                    .calculator
+                    .articles()
+                    .iter()
+                    .find(|entry| entry.id() == article.stable_id)
+                    .and_then(|entry| entry.manual_sanction.as_ref());
+                if let Some(value) = confirmed {
+                    ui.strong(format!("Подтверждено вручную · {}", sanction_label(value)));
+                } else {
+                    theme::secondary(ui, "Санкция не подтверждена. Сверьте текст с источником.");
                 }
-                ui.separator();
-                ui.label(&article.text);
-                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
-                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
-                }
-                ui.separator();
-                ui.label("Санкции требуют ручной проверки по источнику.");
                 ui.add_space(8.0);
                 if ui.button("Добавить в калькулятор").clicked() {
                     let entry = SelectedArticle::new(
@@ -514,248 +539,44 @@ impl App {
                 {
                     toggle_favorite(&mut self.favorites, &article.stable_id);
                 }
-                if ui.button("Копировать номер").clicked() {
-                    ui.ctx().copy_text(article.num.clone());
+                if self
+                    .calculator
+                    .articles()
+                    .iter()
+                    .any(|entry| entry.id() == article.stable_id)
+                    && ui.button("Перейти к проверке").clicked()
+                {
+                    self.section = Section::Calculator;
+                }
+                ui.separator();
+                ui.label(&article.text);
+                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
+                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
                 }
             } else {
                 ui.heading("Выберите статью");
+                theme::secondary(
+                    ui,
+                    "Откройте строку списка для чтения и копирования. Ctrl / Cmd + F — поиск.",
+                );
             }
         });
     }
 }
 
-impl eframe::App for App {
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "appearance", &self.appearance());
-    }
-
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self
-            .window_requests
-            .as_ref()
-            .is_some_and(WindowRequests::take)
-        {
-            // The compositor owns focus and minimization, especially on Wayland.
-            // If visibility is unknown, prefer requesting restore over hiding.
-            let minimized = ctx.input(|input| input.viewport().minimized);
-            if minimized == Some(false) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-        // Zoom changes take effect on the next pass. Issue size requests only
-        // then so egui-winit converts points using the imported zoom.
-        let applying_layout = if let Some(restore) = &mut self.pending_window_apply {
-            match restore.advance(ctx) {
-                window_settings::RestoreProgress::Waiting => {}
-                window_settings::RestoreProgress::Requested => {
-                    self.pending_window_apply = None;
-                    self.settings_message = Some(
-                        "Настройки импортированы; оконной среде отправлен запрос изменения окна."
-                            .into(),
-                    );
-                }
-                window_settings::RestoreProgress::TimedOut => {
-                    self.pending_window_apply = None;
-                    self.settings_message = Some(
-                        "Оконная среда не подтвердила выход из развёрнутого режима; размер не запрошен.".into(),
-                    );
-                }
-            }
-            true
-        } else {
-            false
-        };
-        let width = ctx.screen_rect().width();
-        let saved_navigation =
-            egui::containers::panel::PanelState::load(ctx, egui::Id::new("navigation"))
-                .map_or(200.0, |state| state.rect.width());
-        if ctx.input(|input| input.key_pressed(egui::Key::F10)) {
-            self.compact = !self.compact;
-        }
-        let narrow = self.compact || window_settings::narrow_layout(width);
-        if !applying_layout {
-            self.window_layout.capture(
-                ctx,
-                !narrow && matches!(self.section, Section::Laws | Section::Favorites),
-            );
-        }
-        for response in self.worker.responses.try_iter() {
-            if response.generation != self.search_generation {
-                continue;
-            }
-            self.searching = false;
-            match response.result {
-                Ok(results) => {
-                    if self.section == Section::Laws
-                        && self.selected.as_ref().is_some_and(|selected| {
-                            !results.iter().any(|result| &result.article == selected)
-                        })
-                    {
-                        self.selected = None;
-                    }
-                    self.results = results;
-                    self.error = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-        }
-        let mut changed = false;
-        egui::TopBottomPanel::top("view_mode").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(if self.compact {
-                        "Обычный режим (F10)"
-                    } else {
-                        "Компактный режим (F10)"
-                    })
-                    .on_hover_text("F10 работает только в активном окне приложения")
-                    .clicked()
-                {
-                    self.compact = !self.compact;
-                    ctx.request_repaint();
-                }
-                if self.compact || window_settings::narrow_layout(width) {
-                    let before = self.section;
-                    egui::ComboBox::from_id_salt("compact_section")
-                        .selected_text(self.section.label())
-                        .show_ui(ui, |ui| {
-                            for section in [
-                                Section::Laws,
-                                Section::Favorites,
-                                Section::Profiles,
-                                Section::Binder,
-                                Section::Settings,
-                                Section::Calculator,
-                            ] {
-                                ui.selectable_value(&mut self.section, section, section.label());
-                            }
-                        });
-                    if self.section != before {
-                        self.details_open = false;
-                    }
-                }
-            });
-        });
-        let narrow = self.compact || window_settings::narrow_layout(width);
-        if !narrow {
-            egui::SidePanel::left(window_settings::navigation_id(
-                narrow,
-                width,
-                saved_navigation,
-            ))
-            .resizable(true)
-            .default_width(200.0)
-            .max_width(window_settings::navigation_cap(width, narrow))
-            .show(ctx, |ui| {
-                ui.heading("RMRP Helper");
-                ui.add_space(12.0);
-                for section in [
-                    Section::Laws,
-                    Section::Favorites,
-                    Section::Calculator,
-                    Section::Binder,
-                    Section::Profiles,
-                    Section::Settings,
-                ] {
-                    if theme::navigation_row(ui, section.label(), self.section == section).clicked()
-                    {
-                        if self.section != section {
-                            self.details_open = false;
-                        }
-                        self.section = section;
-                    }
-                }
-            });
-        }
-        // Keep at least 240 points for the centre. Use a separate temporary
-        // panel state when constrained so resizing does not erase the user's
-        // preferred wide-screen width.
-        let details_cap = window_settings::details_cap(ctx.available_rect().width());
-        if !narrow && matches!(self.section, Section::Laws | Section::Favorites) {
-            egui::SidePanel::right(window_settings::details_id(ctx, details_cap))
-                .resizable(true)
-                .default_width(400.0)
-                .max_width(details_cap)
-                .show(ctx, |ui| self.article_details(ui));
-        }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if narrow
-                && self.details_open
-                && self.selected.is_some()
-                && matches!(self.section, Section::Laws | Section::Favorites)
-            {
-                if ui.button("← К списку").clicked()
-                    || ctx.input(|input| input.key_pressed(egui::Key::Escape))
-                {
-                    self.details_open = false;
-                } else {
-                    self.article_details(ui);
-                    return;
-                }
-            }
-            if self.section == Section::Calculator {
-                egui::ScrollArea::vertical().id_salt("calculator_page").show(ui, |ui| {
+impl App {
+    fn calculator_page(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().id_salt("calculator_page").show(ui, |ui| {
                 ui.heading("Калькулятор наказаний");
                 ui.label("Протокол остаётся черновиком. Залог, административный арест и дополнительные санкции автоматически не рассчитываются.");
-                let counts = self.calculator.review_counts();
-                ui.label(format!(
-                    "Статей: {} · Числовая санкция: {} · Требуют разбора: {} · Не подтверждены: {}",
-                    self.calculator.articles().len(), counts.numeric, counts.requires_interpretation, counts.unconfirmed
-                ));
-                ui.collapsing("Предварительный расчёт срока по ст. 30.2 УК РФ", |ui| {
-                    ui.hyperlink_to("Источник: законодательство RMRP", CRIMINAL_CODE_URL);
-                    ui.label("Для нескольких преступлений по УК РФ: сумма подтверждённых сроков в годах ограничивается 15 годами. Применимость статьи и иные основания проверяются вручную.");
-                    let estimate = self.calculator.concurrent_detention_estimate();
-                    if let Some(estimate) = estimate {
-                        ui.checkbox(&mut self.calc_confirm_concurrent, "Подтверждаю, что все выбранные статьи применимы к отдельным преступлениям по совокупности.");
-                        if self.calc_confirm_concurrent {
-                            ui.label(format!(
-                                "Сумма: {} лет. С учётом ограничения ст. 30.2: {} лет.",
-                                estimate.sum_years, estimate.capped_years
-                            ));
-                        }
-                    } else {
-                        self.calc_confirm_concurrent = false;
-                        ui.label("Нужно не менее двух статей УК РФ с вручную подтверждёнными сроками в годах; смешанные или неразобранные санкции исключают расчёт.");
-                    }
-                });
-                if let Some(message) = &self.calc_message { ui.label(message); }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Имя задержанного");
-                    ui.text_edit_singleline(&mut self.detainee_name);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Статический ID задержанного");
-                    ui.text_edit_singleline(&mut self.detainee_static);
-                });
-                ui.collapsing("Обстоятельства", |ui| {
-                    ui.text_edit_multiline(&mut self.circumstances);
-                });
-                let detainee = CharacterProfile {
-                    name: Some(self.detainee_name.clone()),
-                    static_id: Some(self.detainee_static.clone()),
-                    ..Default::default()
-                };
-                let protocol = self.calculator.protocol(
-                    self.profiles[self.active].character(),
-                    detainee,
-                    Some(self.circumstances.clone())
-                ).render();
-                if ui.add_enabled(!self.calculator.articles().is_empty(), egui::Button::new("Копировать проект протокола")).clicked() {
-                    ui.ctx().copy_text(protocol.clone());
-                }
-                ui.collapsing("Предпросмотр протокола", |ui| {
-                    egui::ScrollArea::vertical().id_salt("protocol_preview").max_height(180.0).show(ui, |ui| { ui.label(&protocol); });
-                });
+                ui.heading("Выбранные статьи");
+                if self.calculator.articles().is_empty(){theme::secondary(ui,"Добавьте статьи из справочника.");}
                 let mut remove = None;
                 let entries = self.calculator.articles().to_vec();
                 for entry in entries {
                         ui.separator();
                         ui.strong(&entry.article);
-                        ui.collapsing("Исходный текст", |ui| { ui.label(&entry.source); });
+                        ui.push_id(entry.id(),|ui|ui.collapsing("Исходный текст", |ui| { ui.label(&entry.source); }));
                         ui.label("Скопируйте точную формулировку санкции из текста выше:");
                         let clause = self.calc_clauses.entry(entry.id().to_owned()).or_default();
                         if ui.text_edit_multiline(clause).changed()
@@ -812,16 +633,74 @@ impl eframe::App for App {
                     self.calculator.remove(&id);
                     self.calc_clauses.remove(&id);
                 }
+                ui.separator();
+                ui.heading("Итог и подтверждение");
+                let counts = self.calculator.review_counts();
+                ui.label(format!(
+                    "Статей: {} · Числовая санкция: {} · Требуют разбора: {} · Не подтверждены: {}",
+                    self.calculator.articles().len(), counts.numeric, counts.requires_interpretation, counts.unconfirmed
+                ));
+                ui.collapsing("Предварительный расчёт срока по ст. 30.2 УК РФ", |ui| {
+                    ui.hyperlink_to("Источник: законодательство RMRP", CRIMINAL_CODE_URL);
+                    ui.label("Для нескольких преступлений по УК РФ: сумма подтверждённых сроков в годах ограничивается 15 годами. Применимость статьи и иные основания проверяются вручную.");
+                    let estimate = self.calculator.concurrent_detention_estimate();
+                    if let Some(estimate) = estimate {
+                        ui.checkbox(&mut self.calc_confirm_concurrent, "Подтверждаю, что все выбранные статьи применимы к отдельным преступлениям по совокупности.");
+                        if self.calc_confirm_concurrent {
+                            ui.label(format!(
+                                "Сумма: {} лет. С учётом ограничения ст. 30.2: {} лет.",
+                                estimate.sum_years, estimate.capped_years
+                            ));
+                        }
+                    } else {
+                        self.calc_confirm_concurrent = false;
+                        ui.label("Нужно не менее двух статей УК РФ с вручную подтверждёнными сроками в годах; смешанные или неразобранные санкции исключают расчёт.");
+                    }
                 });
-                return;
-            }
-            if self.section == Section::Settings {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(message) = &self.calc_message { ui.label(message); }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Имя задержанного");
+                    ui.text_edit_singleline(&mut self.detainee_name);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Статический ID задержанного");
+                    ui.text_edit_singleline(&mut self.detainee_static);
+                });
+                ui.collapsing("Обстоятельства", |ui| {
+                    ui.text_edit_multiline(&mut self.circumstances);
+                });
+                let detainee = CharacterProfile {
+                    name: Some(self.detainee_name.clone()),
+                    static_id: Some(self.detainee_static.clone()),
+                    ..Default::default()
+                };
+                let protocol = self.calculator.protocol(
+                    self.profiles[self.active].character(),
+                    detainee,
+                    Some(self.circumstances.clone())
+                ).render();
+                if ui.add_enabled(!self.calculator.articles().is_empty(), egui::Button::new("Копировать проект протокола")).clicked() {
+                    ui.ctx().copy_text(protocol.clone());
+                }
+                ui.collapsing("Предпросмотр протокола", |ui| {
+                    egui::ScrollArea::vertical().id_salt("protocol_preview").max_height(180.0).show(ui, |ui| { ui.label(&protocol); });
+                });
+                });
+    }
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Настройки");
                 ui.strong("Внешний вид");
-                if ui.checkbox(&mut self.light, "Светлая тема").changed() {
-                    theme::apply(ctx, self.light);
-                }
+                ui.horizontal_wrapped(|ui|{
+                    for (title,system,light) in [("Graphite",false,false),("Светлая",false,true),("Системная",true,false)]{
+                        if ui.selectable_label(self.system_theme==system && (system || self.light==light),title).clicked(){
+                            self.system_theme=system;
+                            self.light=light;
+                            self.apply_theme(&ctx);
+                        }
+                    }
+                });
                 if ui
                     .add(egui::Slider::new(&mut self.scale, 0.75..=2.0).text("Масштаб"))
                     .changed()
@@ -830,6 +709,8 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 ui.strong("Окно");
+                ui.label("F10 меняет вид в активном окне. Для системного сочетания назначьте запуск с --toggle-window. На Wayland сворачивание и возврат фокуса зависят от композитора.");
+                ui.collapsing("Open Sans · лицензия Apache 2.0",|ui|{ui.label(include_str!("../fonts/LICENSE.txt"));});
                 ui.label("Размеры окна заданы в пунктах интерфейса; оконная среда может изменить или отклонить запрос.");
                 ui.horizontal_wrapped(|ui| {
                     for (width, height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
@@ -867,10 +748,15 @@ impl eframe::App for App {
                     ui.label(message);
                 }
                 });
-                return;
-            }
-            if self.section == Section::Favorites {
-                ui.heading("Избранное");
+    }
+    fn favorites_page(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("favorites")
+            .show(ui, |ui| {
+                ui.heading(format!("Избранное · {}", self.favorites.len()));
+                if self.favorites.is_empty() {
+                    theme::secondary(ui, "Откройте статью и нажмите «В избранное».");
+                }
                 ui.collapsing("Импорт и экспорт", |ui| {
                     ui.label("Путь к JSON-файлу (экспорт не перезаписывает существующий файл).");
                     ui.text_edit_singleline(&mut self.favorites_path);
@@ -905,77 +791,85 @@ impl eframe::App for App {
                 ui.text_edit_singleline(&mut self.favorite_query);
                 let query = self.favorite_query.to_lowercase().replace('ё', "е");
                 let mut remove = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (index, favorite) in self.favorites.iter_mut().enumerate() {
-                        let article = self
-                            .db
-                            .as_ref()
-                            .map(|db| rmrp_data::article_by_stable_id(db, &favorite.stable_id));
-                        let article_text = match &article {
-                            Some(Ok(Some(result))) => format!(
-                                "{} {} {}",
-                                result.article.doc_short, result.article.num, result.article.title
-                            ),
-                            _ => String::new(),
-                        };
-                        if !query.is_empty()
-                            && !format!("{} {} {}", favorite.folder, favorite.comment, article_text)
-                                .to_lowercase()
-                                .replace('ё', "е")
-                                .contains(&query)
-                        {
-                            continue;
-                        }
-                        ui.separator();
-                        match article {
-                            Some(Ok(Some(result))) => {
-                                if ui
-                                    .button(format!(
-                                        "{} · {} — {}",
-                                        result.article.doc_short,
-                                        result.article.num,
-                                        result.article.title
-                                    ))
-                                    .clicked()
-                                {
-                                    self.selected = Some(result.article);
-                                    self.details_open = true;
-                                }
-                            }
-                            Some(Ok(None)) => {
-                                ui.label("Статья отсутствует в текущей базе. Закладка сохранена.");
-                            }
-                            Some(Err(error)) => {
-                                ui.colored_label(
-                                    egui::Color32::RED,
-                                    format!("Ошибка чтения статьи: {error}"),
-                                );
-                            }
-                            None => {
-                                ui.label("База недоступна.");
+
+                for (index, favorite) in self.favorites.iter_mut().enumerate() {
+                    let article = self
+                        .db
+                        .as_ref()
+                        .map(|db| rmrp_data::article_by_stable_id(db, &favorite.stable_id));
+                    let article_text = match &article {
+                        Some(Ok(Some(result))) => format!(
+                            "{} {} {}",
+                            result.article.doc_short, result.article.num, result.article.title
+                        ),
+                        _ => String::new(),
+                    };
+                    if !query.is_empty()
+                        && !format!("{} {} {}", favorite.folder, favorite.comment, article_text)
+                            .to_lowercase()
+                            .replace('ё', "е")
+                            .contains(&query)
+                    {
+                        continue;
+                    }
+                    ui.separator();
+                    match article {
+                        Some(Ok(Some(result))) => {
+                            if ui
+                                .button(format!(
+                                    "{} · {} — {}",
+                                    result.article.doc_short,
+                                    result.article.num,
+                                    result.article.title
+                                ))
+                                .clicked()
+                            {
+                                self.selected = Some(result.article);
+                                self.details_open = true;
                             }
                         }
-                        ui.horizontal(|ui| {
-                            ui.label("Папка");
-                            ui.text_edit_singleline(&mut favorite.folder);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Комментарий");
-                            ui.text_edit_singleline(&mut favorite.comment);
-                        });
-                        if ui.button("Удалить закладку").clicked() {
-                            remove = Some(index);
+                        Some(Ok(None)) => {
+                            ui.label("Статья отсутствует в текущей базе. Закладка сохранена.");
+                        }
+                        Some(Err(error)) => {
+                            ui.colored_label(
+                                egui::Color32::RED,
+                                format!("Ошибка чтения статьи: {error}"),
+                            );
+                        }
+                        None => {
+                            ui.label("База недоступна.");
                         }
                     }
-                });
+                    ui.vertical(|ui| {
+                        ui.label("Папка");
+                        ui.text_edit_singleline(&mut favorite.folder);
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Комментарий");
+                        ui.text_edit_singleline(&mut favorite.comment);
+                    });
+                    if ui.button("Удалить закладку").clicked() {
+                        remove = Some(index);
+                    }
+                }
+
                 if let Some(index) = remove {
                     self.favorites.remove(index);
                 }
-                return;
-            }
-            if self.section == Section::Profiles {
+            });
+    }
+    fn profiles_page(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("profiles")
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(560.));
                 ui.heading("Профили персонажей");
-                egui::ComboBox::from_label("Активный профиль")
+                theme::secondary(ui, "Активный профиль заполняет поля отыгровок и протокола.");
+                ui.label("Активный профиль");
+                egui::ComboBox::from_id_salt("Активный профиль")
+                    .width(ui.available_width())
+                    .truncate()
                     .selected_text(if self.profiles[self.active].name.is_empty() {
                         "Без имени"
                     } else {
@@ -1004,7 +898,10 @@ impl eframe::App for App {
                     self.confirm_delete_profile = Some(self.active);
                 }
                 let profile = &mut self.profiles[self.active];
-                egui::ComboBox::from_label("Организация")
+                ui.label("Организация");
+                egui::ComboBox::from_id_salt("Организация")
+                    .width(ui.available_width())
+                    .truncate()
                     .selected_text(
                         organization(&profile.organization)
                             .map_or("Не выбрана", |o| o.name),
@@ -1018,224 +915,500 @@ impl eframe::App for App {
                             );
                         }
                     });
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label("Имя и фамилия");
                     ui.text_edit_singleline(&mut profile.name);
                 });
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label("Статик");
                     ui.text_edit_singleline(&mut profile.static_id);
                 });
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label("Жетон");
                     ui.text_edit_singleline(&mut profile.badge);
                 });
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label("Звание");
                     ui.text_edit_singleline(&mut profile.rank);
                 });
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label("Должность");
                     ui.text_edit_singleline(&mut profile.role);
                 });
-                return;
-            }
-            if self.section == Section::Binder {
+            });
+    }
+    fn binder_page(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("binder")
+            .show(ui, |ui| {
                 ui.heading("РП-биндер");
-                ui.collapsing("Импорт и экспорт своих шаблонов", |ui| {
-                    ui.label("Путь к JSON-файлу; экспорт не перезаписывает существующий файл.");
-                    ui.text_edit_singleline(&mut self.templates_path);
-                    if ui.button("Экспортировать шаблоны").clicked() {
-                        self.templates_message = Some(match user_templates::export(&self.templates_path, &self.templates) {
-                            Ok(()) => "Шаблоны экспортированы.".into(),
-                            Err(error) => format!("Ошибка экспорта: {error}"),
-                        });
-                    }
-                    if ui.button("Добавить шаблоны из файла").clicked() {
-                        self.templates_message = Some(match user_templates::import(&self.templates_path) {
-                            Ok(imported) => {
-                                let count = imported.len();
-                                self.templates.extend(imported);
-                                format!("Добавлено шаблонов: {count}.")
-                            }
-                            Err(error) => format!("Ошибка импорта: {error}"),
-                        });
-                    }
-                    if let Some(message) = &self.templates_message { ui.label(message); }
-                });
+                theme::secondary(
+                    ui,
+                    &format!("Персонаж · {}", self.profiles[self.active].name),
+                );
+                ui.collapsing(
+                    "Импорт и экспорт своих шаблонов",
+                    |ui| {
+                        ui.label("Путь к JSON-файлу; экспорт не перезаписывает существующий файл.");
+                        ui.text_edit_singleline(&mut self.templates_path);
+                        if ui.button("Экспортировать шаблоны").clicked() {
+                            self.templates_message = Some(
+                                match user_templates::export(&self.templates_path, &self.templates)
+                                {
+                                    Ok(()) => "Шаблоны экспортированы.".into(),
+                                    Err(error) => format!("Ошибка экспорта: {error}"),
+                                },
+                            );
+                        }
+                        if ui.button("Добавить шаблоны из файла").clicked() {
+                            self.templates_message =
+                                Some(match user_templates::import(&self.templates_path) {
+                                    Ok(imported) => {
+                                        let count = imported.len();
+                                        self.templates.extend(imported);
+                                        format!("Добавлено шаблонов: {count}.")
+                                    }
+                                    Err(error) => format!("Ошибка импорта: {error}"),
+                                });
+                        }
+                        if let Some(message) = &self.templates_message {
+                            ui.label(message);
+                        }
+                    },
+                );
                 ui.label("Поиск по названию и описанию");
                 ui.text_edit_singleline(&mut self.binder_query);
                 if ui.button("Добавить свой шаблон").clicked() {
-                    self.templates.push(user_templates::UserTemplate::default());
+                    self.binder_query.clear();
+                    self.templates
+                        .insert(0, user_templates::UserTemplate::default());
                 }
                 let profile = self.profiles[self.active].character();
                 let organization_id = self.profiles[self.active].organization.clone();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.label("Поля: {имя}, {организация}, {должность}, {звание}, {жетон}, {статик}");
-                    let mut duplicate = None;
+
+                ui.label("Поля: {имя}, {организация}, {должность}, {звание}, {жетон}, {статик}");
+                let mut duplicate = None;
+                let query = self.binder_query.to_lowercase().replace('ё', "е");
+                for (index, template) in self.templates.iter_mut().enumerate() {
+                    if !query.is_empty()
+                        && !format!("{} {} {}", template.title, template.category, template.text)
+                            .to_lowercase()
+                            .replace('ё', "е")
+                            .contains(&query)
+                    {
+                        continue;
+                    }
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.label("Название");
+                        ui.text_edit_singleline(&mut template.title);
+                        ui.checkbox(&mut template.favorite, "Избранное");
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Категория");
+                        ui.text_edit_singleline(&mut template.category);
+                    });
+                    ui.text_edit_multiline(&mut template.text);
+                    match user_templates::render(&template.text, &profile) {
+                        Ok(rendered) => {
+                            ui.label(&rendered);
+                            if ui.button("Копировать отыгровку").clicked() {
+                                ui.ctx().copy_text(rendered);
+                            }
+                        }
+                        Err(error) => {
+                            ui.label(error);
+                        }
+                    }
+                    if ui.button("Дублировать").clicked() {
+                        duplicate = Some(template.clone());
+                    }
+                    if ui.button("Удалить шаблон").clicked() {
+                        self.confirm_delete_template = Some(index);
+                    }
+                }
+                if let Some(template) = duplicate {
+                    self.templates.push(template);
+                }
+                if let Some(org) = organization(&organization_id) {
                     let query = self.binder_query.to_lowercase().replace('ё', "е");
-                    for (index, template) in self.templates.iter_mut().enumerate() {
+                    for card in rp_cards(org) {
                         if !query.is_empty()
-                            && !format!("{} {}", template.title, template.category)
-                                .to_lowercase().replace('ё', "е").contains(&query)
+                            && !format!("{} {}", card.title, card.description)
+                                .to_lowercase()
+                                .replace('ё', "е")
+                                .contains(&query)
                         {
                             continue;
                         }
                         ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label("Название");
-                            ui.text_edit_singleline(&mut template.title);
-                            ui.checkbox(&mut template.favorite, "Избранное");
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Категория");
-                            ui.text_edit_singleline(&mut template.category);
-                        });
-                        ui.text_edit_multiline(&mut template.text);
-                        match user_templates::render(&template.text, &profile) {
-                            Ok(rendered) => {
-                                ui.label(&rendered);
-                                if ui.button("Копировать отыгровку").clicked() {
-                                    ui.ctx().copy_text(rendered);
+                        ui.strong(card.title);
+                        ui.label(card.description);
+                        match card.render(&profile) {
+                            Ok(text) => {
+                                ui.label(&text);
+                                if ui.button("Копировать").clicked() {
+                                    ui.ctx().copy_text(text);
                                 }
                             }
-                            Err(error) => { ui.label(error); }
+                            Err(fields) => {
+                                let missing = fields
+                                    .iter()
+                                    .map(|field| match field.0 {
+                                        ProfileField::Name => "имя",
+                                        ProfileField::Organization => "организация",
+                                        ProfileField::Role => "должность",
+                                        ProfileField::Rank => "звание",
+                                        ProfileField::Badge => "жетон",
+                                        ProfileField::StaticId => "статик",
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(format!("Заполните поля профиля: {missing}."));
+                            }
                         }
-                        if ui.button("Дублировать").clicked() { duplicate = Some(template.clone()); }
-                        if ui.button("Удалить шаблон").clicked() { self.confirm_delete_template = Some(index); }
                     }
-                    if let Some(template) = duplicate { self.templates.push(template); }
-                    if let Some(org) = organization(&organization_id) {
-                        let query = self.binder_query.to_lowercase().replace('ё', "е");
-                        for card in rp_cards(org) {
-                            if !query.is_empty()
-                                && !format!("{} {}", card.title, card.description)
-                                    .to_lowercase()
-                                    .replace('ё', "е")
-                                    .contains(&query)
-                            {
-                                continue;
-                            }
-                            ui.separator();
-                            ui.strong(card.title);
-                            ui.label(card.description);
-                            match card.render(&profile) {
-                                Ok(text) => {
-                                    ui.label(&text);
-                                    if ui.button("Копировать").clicked() {
-                                        ui.ctx().copy_text(text);
-                                    }
-                                }
-                                Err(fields) => {
-                                    let missing = fields
-                                        .iter()
-                                        .map(|field| match field.0 {
-                                            ProfileField::Name => "имя",
-                                            ProfileField::Organization => "организация",
-                                            ProfileField::Role => "должность",
-                                            ProfileField::Rank => "звание",
-                                            ProfileField::Badge => "жетон",
-                                            ProfileField::StaticId => "статик",
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    ui.label(format!("Заполните поля профиля: {missing}."));
-                                }
-                            }
-                        }
-                    } else {
-                        ui.label("Для встроенных отыгровок выберите организацию в профиле.");
+                } else {
+                    ui.label("Для встроенных отыгровок выберите организацию в профиле.");
+                }
+            });
+    }
+    fn reference_page(&mut self, ui: &mut egui::Ui, narrow: bool, find: bool, changed: &mut bool) {
+        egui::ScrollArea::vertical()
+            .id_salt("reference")
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.heading("Справочник");
+                    if (!self.query.is_empty()
+                        || self.document.is_some()
+                        || !self.category.is_empty()
+                        || self.has_punishment)
+                        && ui.button("Сбросить").clicked()
+                    {
+                        self.query.clear();
+                        self.document = None;
+                        self.category.clear();
+                        self.has_punishment = false;
+                        *changed = true;
                     }
                 });
-                return;
-            }
-            ui.heading("Справочник");
-            if narrow && self.selected.is_some() && ui.button("Показать выбранную статью").clicked() {
-                self.details_open = true;
-            }
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Номер, название или текст статьи")
-                    .desired_width(f32::INFINITY),
-            );
-            changed |= search.changed();
-            if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
-                search.request_focus();
-            }
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("compact_document")
-                    .selected_text(self.documents.iter()
-                        .find(|doc| Some(doc.id.as_str()) == self.document.as_deref())
-                        .map_or("Все документы", |doc| doc.short.as_str()))
-                    .show_ui(ui, |ui| {
-                        changed |= ui.selectable_value(&mut self.document, None, "Все документы").changed();
-                        for doc in &self.documents {
-                            changed |= ui.selectable_value(&mut self.document, Some(doc.id.clone()), &doc.title).changed();
-                        }
-                    });
-            });
-            ui.collapsing("Быстрый поиск", |ui| {
-                if let Some(org) = organization(&self.profiles[self.active].organization) {
-                    ui.horizontal_wrapped(|ui| {
-                        for chip in org.chips {
-                            if ui.small_button(chip.label).clicked() {
-                                let query = chip.query.to_lowercase().replace('ё', "е");
-                                let doc = self.documents.iter().find(|doc| {
-                                    doc.title.to_lowercase().replace('ё', "е") == query
-                                        || doc.short.to_lowercase().replace('ё', "е") == query
-                                });
-                                if let Some(doc) = doc {
-                                    self.document = Some(doc.id.clone());
-                                    self.query.clear();
-                                } else {
-                                    self.query = chip.query.to_owned();
-                                    self.document = None;
+                if narrow
+                    && self.selected.is_some()
+                    && ui.button("Показать выбранную статью").clicked()
+                {
+                    self.details_open = true;
+                }
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Статья или документ")
+                        .desired_width(f32::INFINITY),
+                );
+                *changed |= search.changed();
+                if !*changed
+                    && search.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && let Some(first) = self.results.first()
+                {
+                    self.selected = Some(first.article.clone());
+                    self.details_open = true;
+                }
+                if find {
+                    search.request_focus();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("compact_document")
+                        .width(ui.available_width())
+                        .truncate()
+                        .selected_text(
+                            self.documents
+                                .iter()
+                                .find(|doc| Some(doc.id.as_str()) == self.document.as_deref())
+                                .map_or("Все документы", |doc| doc.short.as_str()),
+                        )
+                        .show_ui(ui, |ui| {
+                            *changed |= ui
+                                .selectable_value(&mut self.document, None, "Все документы")
+                                .changed();
+                            for doc in &self.documents {
+                                *changed |= ui
+                                    .selectable_value(
+                                        &mut self.document,
+                                        Some(doc.id.clone()),
+                                        &doc.title,
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
+                ui.collapsing("Быстрый поиск", |ui| {
+                    if let Some(org) = organization(&self.profiles[self.active].organization) {
+                        ui.horizontal_wrapped(|ui| {
+                            for chip in org.chips {
+                                if ui.small_button(chip.label).clicked() {
+                                    let query = chip.query.to_lowercase().replace('ё', "е");
+                                    let doc = self.documents.iter().find(|doc| {
+                                        doc.title.to_lowercase().replace('ё', "е") == query
+                                            || doc.short.to_lowercase().replace('ё', "е") == query
+                                    });
+                                    if let Some(doc) = doc {
+                                        self.document = Some(doc.id.clone());
+                                        self.query.clear();
+                                    } else {
+                                        self.query = chip.query.to_owned();
+                                        self.document = None;
+                                    }
+                                    *changed = true;
                                 }
-                                changed = true;
+                            }
+                        });
+                    } else {
+                        ui.label("Выберите организацию в профиле.");
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Категория");
+                    *changed |= ui
+                        .selectable_value(&mut self.category, String::new(), "Все")
+                        .changed();
+                    *changed |= ui
+                        .selectable_value(&mut self.category, "RP".into(), "RP")
+                        .changed();
+                    *changed |= ui
+                        .selectable_value(&mut self.category, "OOC".into(), "OOC")
+                        .changed();
+                    *changed |= ui
+                        .checkbox(&mut self.has_punishment, "Поле санкции заполнено")
+                        .changed();
+                });
+                if self.searching || self.search_due.is_some() {
+                    ui.label("Поиск…");
+                }
+                if let Some(error) = &self.error {
+                    ui.colored_label(egui::Color32::RED, format!("Ошибка: {error}"));
+                }
+                ui.label(format!(
+                    "Показано: {}{}",
+                    self.results.len(),
+                    if self.results.len() == 500 {
+                        " (не более 500 результатов)"
+                    } else {
+                        ""
+                    }
+                ));
+                if self.results.is_empty() && !self.searching && self.search_due.is_none() {
+                    ui.label("Нет результатов. Измените запрос или фильтры.");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(self.search_generation)
+                    .max_height(ui.available_height().max(168.))
+                    .show_rows(ui, 34.0, self.results.len(), |ui, range| {
+                        for result in &self.results[range] {
+                            let a = &result.article;
+                            let label = format!("{} · {} — {}", a.doc_short, a.num, a.title);
+                            let active = self
+                                .selected
+                                .as_ref()
+                                .is_some_and(|selected| selected.stable_id == a.stable_id);
+                            if theme::navigation_row(ui, &label, active).clicked() {
+                                self.selected = Some(a.clone());
+                                self.details_open = true;
                             }
                         }
                     });
-                } else {
-                    ui.label("Выберите организацию в профиле.");
-                }
             });
+    }
+}
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "appearance", &self.appearance());
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self
+            .window_requests
+            .as_ref()
+            .is_some_and(WindowRequests::take)
+        {
+            // The compositor owns focus and minimization, especially on Wayland.
+            // If visibility is unknown, prefer requesting restore over hiding.
+            let minimized = ctx.input(|input| input.viewport().minimized);
+            if minimized == Some(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        // Zoom changes take effect on the next pass. Issue size requests only
+        // then so egui-winit converts points using the imported zoom.
+        let applying_layout = if let Some(restore) = &mut self.pending_window_apply {
+            match restore.advance(ctx) {
+                window_settings::RestoreProgress::Waiting => {}
+                window_settings::RestoreProgress::Requested => {
+                    self.pending_window_apply = None;
+                    self.settings_message = Some(
+                        "Настройки импортированы; оконной среде отправлен запрос изменения окна."
+                            .into(),
+                    );
+                }
+                window_settings::RestoreProgress::TimedOut => {
+                    self.pending_window_apply = None;
+                    self.settings_message = Some(
+                        "Оконная среда не подтвердила выход из развёрнутого режима; размер не запрошен.".into(),
+                    );
+                }
+            }
+            true
+        } else {
+            false
+        };
+        if self.system_theme
+            && (ctx.system_theme() == Some(egui::Theme::Light)) == ctx.style().visuals.dark_mode
+        {
+            self.apply_theme(ctx);
+        }
+        let find = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+        if find {
+            self.section = Section::Laws;
+            self.details_open = false;
+        }
+        let width = ctx.screen_rect().width();
+        let saved_navigation =
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new("navigation"))
+                .map_or(200.0, |state| state.rect.width());
+        if ctx.input(|input| input.key_pressed(egui::Key::F10)) {
+            self.compact = !self.compact;
+        }
+        let narrow = self.compact || window_settings::narrow_layout(width);
+        if !applying_layout {
+            self.window_layout.capture(
+                ctx,
+                !narrow && matches!(self.section, Section::Laws | Section::Favorites),
+            );
+        }
+        for response in self.worker.responses.try_iter() {
+            if response.generation != self.search_generation {
+                continue;
+            }
+            self.searching = false;
+            match response.result {
+                Ok(results) => {
+                    if self.section == Section::Laws
+                        && self.selected.as_ref().is_some_and(|selected| {
+                            !results.iter().any(|result| &result.article == selected)
+                        })
+                    {
+                        self.selected = None;
+                    }
+                    self.results = results;
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        let mut changed = false;
+        egui::TopBottomPanel::top("view_mode").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Категория");
-                changed |= ui.selectable_value(&mut self.category, String::new(), "Все").changed();
-                changed |= ui.selectable_value(&mut self.category, "RP".into(), "RP").changed();
-                changed |= ui.selectable_value(&mut self.category, "OOC".into(), "OOC").changed();
-                changed |= ui.checkbox(&mut self.has_punishment, "Поле санкции заполнено").changed();
-            });
-            if self.searching || self.search_due.is_some() {
-                ui.label("Поиск…");
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(egui::Color32::RED, format!("Ошибка: {error}"));
-            }
-            ui.label(format!(
-                "Показано: {}{}",
-                self.results.len(),
-                if self.results.len() == 500 {
-                    " (не более 500 результатов)"
-                } else {
-                    ""
+                if ui
+                    .button(if self.compact {
+                        "Обычный · F10"
+                    } else {
+                        "Компакт · F10"
+                    })
+                    .on_hover_text("F10 работает только в активном окне приложения")
+                    .clicked()
+                {
+                    self.compact = !self.compact;
+                    ctx.request_repaint();
                 }
-            ));
-            if self.results.is_empty() && !self.searching && self.search_due.is_none() {
-                ui.label("Нет результатов. Измените запрос или фильтры.");
-            }
-            egui::ScrollArea::vertical().show_rows(ui, 34.0, self.results.len(), |ui, range| {
-                for result in &self.results[range] {
-                    let a = &result.article;
-                    let label = format!("{} · {} — {}", a.doc_short, a.num, a.title);
-                    let active = self.selected.as_ref().is_some_and(|selected| selected.stable_id == a.stable_id);
-                    if theme::navigation_row(ui, &label, active).clicked() {
-                        self.selected = Some(a.clone());
-                        self.details_open = true;
+                if self.compact || window_settings::narrow_layout(width) {
+                    let before = self.section;
+                    egui::ComboBox::from_id_salt("compact_section")
+                        .selected_text(self.section.label())
+                        .show_ui(ui, |ui| {
+                            for section in navigation::SECTIONS {
+                                ui.selectable_value(&mut self.section, section, section.label());
+                            }
+                        });
+                    if self.section != before {
+                        self.details_open = false;
                     }
                 }
             });
         });
+        let narrow = self.compact || window_settings::narrow_layout(width);
+        if !narrow {
+            egui::SidePanel::left(window_settings::navigation_id(
+                narrow,
+                width,
+                saved_navigation,
+            ))
+            .resizable(true)
+            .frame(theme::surface(ctx))
+            .min_width(184.)
+            .default_width(200.0)
+            .max_width(window_settings::navigation_cap(width, narrow))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("RMRP Helper");
+                    ui.add_space(12.0);
+                    for section in navigation::SECTIONS {
+                        if navigation::row(ui, section, self.section == section).clicked() {
+                            if self.section != section {
+                                self.details_open = false;
+                            }
+                            self.section = section;
+                        }
+                    }
+                });
+            });
+        }
+        // Keep at least 320 points for the centre. Use a separate temporary
+        // panel state when constrained so resizing does not erase the user's
+        // preferred wide-screen width.
+        let details_cap = window_settings::details_cap(ctx.available_rect().width());
+        if !narrow && matches!(self.section, Section::Laws | Section::Favorites) {
+            egui::SidePanel::right(window_settings::details_id(ctx, details_cap))
+                .resizable(true)
+                .frame(theme::surface(ctx))
+                .min_width(288.)
+                .default_width(if width < 1200. { 320. } else { 400. })
+                .max_width(details_cap)
+                .show(ctx, |ui| self.article_details(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(&ctx.style()).inner_margin(if width < 600. {
+                    8
+                } else {
+                    16
+                }),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().text_edit_width = ui.available_width().min(480.);
+                if narrow
+                    && self.details_open
+                    && self.selected.is_some()
+                    && matches!(self.section, Section::Laws | Section::Favorites)
+                {
+                    if ui.button("← К списку").clicked()
+                        || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+                    {
+                        self.details_open = false;
+                    } else {
+                        self.article_details(ui);
+                        return;
+                    }
+                }
+                match self.section {
+                    Section::Calculator => self.calculator_page(ui),
+                    Section::Settings => self.settings_page(ui),
+                    Section::Favorites => self.favorites_page(ui),
+                    Section::Profiles => self.profiles_page(ui),
+                    Section::Binder => self.binder_page(ui),
+                    Section::Laws => self.reference_page(ui, narrow, find, &mut changed),
+                }
+            });
         if self.pending_settings.is_some() {
             egui::Window::new("Заменить текущие настройки?")
                 .collapsible(false)
@@ -1247,13 +1420,14 @@ impl eframe::App for App {
                     if ui.button("Заменить").clicked()
                         && let Some(settings) = self.pending_settings.take()
                     {
+                            self.system_theme=settings.system_theme;
                             self.light = settings.light;
                             self.scale = settings.scale;
                             self.profiles = settings.profiles;
                             self.active = settings.active;
                             self.favorites = settings.favorites;
                             self.templates = settings.templates;
-                            theme::apply(ctx, self.light);
+                            self.apply_theme(ctx);
                             ctx.set_zoom_factor(self.scale);
                             self.window_layout.merge_from(&settings.window_layout);
                             self.pending_window_apply = (settings.window_layout != window_settings::WindowLayout::default())
@@ -1403,8 +1577,18 @@ fn main() -> eframe::Result {
     // Discard requests left by a previous process; the new window is visible.
     let _ = rmrp_platform::consume_window_toggle(&request_path);
     eframe::run_native(
+        // eframe derives the persistence directory from this legacy app id.
         "RMRP-helper 0.1.0 — Preview",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title(concat!(
+                    "RMRP-helper ",
+                    env!("CARGO_PKG_VERSION"),
+                    " — Preview"
+                ))
+                .with_inner_size([1280., 760.]),
+            ..Default::default()
+        },
         Box::new(move |cc| Ok(Box::new(App::new(cc, request_path)))),
     )
 }
@@ -1448,6 +1632,7 @@ mod tests {
         assert_eq!(restored.favorites[0].folder, "Папка");
         let old: Appearance = serde_json::from_str("{\"light\":true}").unwrap();
         assert!(old.light);
+        assert!(!old.system_theme);
         assert!(old.favorites.is_empty());
     }
 
@@ -1514,6 +1699,7 @@ mod tests {
         ));
         let name = path.to_str().unwrap();
         let settings = Appearance {
+            system_theme: true,
             light: true,
             templates: vec![user_templates::UserTemplate {
                 title: "Тест".into(),
@@ -1533,6 +1719,7 @@ mod tests {
         assert!(write_settings(name, Appearance::default()).is_err());
         let restored = read_settings(name).unwrap();
         assert!(restored.light);
+        assert!(restored.system_theme);
         assert_eq!(restored.templates[0].text, "/me {имя}");
         assert_eq!(restored.window_layout.inner_size, Some([1280.0, 720.0]));
         assert_eq!(restored.window_layout.navigation_width, Some(240.0));
