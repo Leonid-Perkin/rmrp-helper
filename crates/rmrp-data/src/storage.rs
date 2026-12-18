@@ -346,12 +346,15 @@ fn backup_database(path: &Path, parent: &Path) -> Result<PathBuf> {
         .as_nanos();
     // Reserve a new private directory atomically so publishing the final name
     // never replaces a prior backup, even across interrupted/retried upgrades.
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     let mut backup_dir = None;
     for serial in 0..128 {
         let mut name = filename.to_os_string();
