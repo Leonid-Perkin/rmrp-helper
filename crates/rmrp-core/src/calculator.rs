@@ -6,6 +6,7 @@ use crate::{sanctions, ArticleSanction, CharacterProfile, Protocol, Sanction};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedArticle {
     id: String,
+    document_id: Option<String>,
     pub article: String,
     /// Full source text, preserved verbatim; it is not automatically parsed.
     pub source: String,
@@ -26,11 +27,18 @@ impl SelectedArticle {
     ) -> Self {
         Self {
             id: id.into(),
+            document_id: None,
             article: article.into(),
             source: source.into(),
             manual_sanction: None,
             explanation: None,
         }
+    }
+
+    /// Identify the source document, rather than guessing it from the display title.
+    pub fn with_document_id(mut self, id: impl Into<String>) -> Self {
+        self.document_id = Some(id.into());
+        self
     }
 
     /// Parse only a clause manually isolated by the caller, never the whole article
@@ -59,6 +67,18 @@ pub struct ReviewCounts {
     pub requires_interpretation: usize,
     pub unconfirmed: usize,
 }
+
+/// Narrow calculation under RMRP Criminal Code article 30.2. The caller must
+/// confirm that the selected records represent distinct applicable crimes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetentionEstimate {
+    pub sum_years: u64,
+    pub capped_years: u64,
+}
+
+pub const CRIMINAL_CODE_URL: &str =
+    "https://forum.rmrp.ru/threads/ugolovnyj-kodeks-rossijskoj-federacii.58209/";
+pub const CONCURRENT_DETENTION_CAP_YEARS: u64 = 15;
 
 impl Calculator {
     pub fn articles(&self) -> &[SelectedArticle] {
@@ -103,6 +123,34 @@ impl Calculator {
         counts
     }
 
+    /// Estimate only multiple explicit, manually reviewed year-based criminal
+    /// detention terms. Do not mix administrative detention, fines, alternative
+    /// sanctions, unconfirmed terms or unknown source documents.
+    /// This does not decide whether article 30.2 is applicable or determine bail.
+    pub fn concurrent_detention_estimate(&self) -> Option<DetentionEstimate> {
+        if self.articles.len() < 2 {
+            return None;
+        }
+        let mut sum_years = 0u64;
+        for article in &self.articles {
+            if article.document_id.as_deref() != Some("uk_rf") {
+                return None;
+            }
+            match &article.manual_sanction {
+                Some(Sanction::Detention { duration, unit })
+                    if *duration > 0 && matches!(unit.as_str(), "год" | "года" | "лет") =>
+                {
+                    sum_years = sum_years.checked_add(*duration)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(DetentionEstimate {
+            sum_years,
+            capped_years: sum_years.min(CONCURRENT_DETENTION_CAP_YEARS),
+        })
+    }
+
     /// Build a draft with only manually supplied sanctions; previews never become
     /// conclusions implicitly. Source and explanations remain available on entries.
     pub fn protocol(
@@ -130,6 +178,64 @@ impl Calculator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn detention_entry(id: &str, doc: &str, duration: u64, unit: &str) -> SelectedArticle {
+        let mut entry = SelectedArticle::new(id, id, "источник").with_document_id(doc);
+        entry.manual_sanction = Some(Sanction::Detention {
+            duration,
+            unit: unit.into(),
+        });
+        entry
+    }
+
+    #[test]
+    fn concurrent_detention_caps_explicit_years_at_fifteen() {
+        let mut c = Calculator::default();
+        c.add(detention_entry("a", "uk_rf", 7, "лет")).unwrap();
+        assert_eq!(c.concurrent_detention_estimate(), None);
+        c.add(detention_entry("b", "uk_rf", 2, "года")).unwrap();
+        assert_eq!(
+            c.concurrent_detention_estimate(),
+            Some(DetentionEstimate {
+                sum_years: 9,
+                capped_years: 9,
+            })
+        );
+        c.add(detention_entry("c", "uk_rf", 10, "лет")).unwrap();
+        assert_eq!(
+            c.concurrent_detention_estimate(),
+            Some(DetentionEstimate {
+                sum_years: 19,
+                capped_years: 15,
+            })
+        );
+    }
+
+    #[test]
+    fn concurrent_detention_refuses_incomplete_or_mixed_inputs() {
+        for invalid in [
+            detention_entry("b", "koap_rf", 1, "год"),
+            detention_entry("b", "", 1, "год"),
+            detention_entry("b", "uk_rf", 1, "день"),
+            detention_entry("b", "uk_rf", 0, "лет"),
+            detention_entry("b", "uk_rf", u64::MAX, "лет"),
+            SelectedArticle::new("b", "b", "источник").with_document_id("uk_rf"),
+        ] {
+            let mut c = Calculator::default();
+            c.add(detention_entry("a", "uk_rf", 4, "года")).unwrap();
+            c.add(invalid).unwrap();
+            assert_eq!(c.concurrent_detention_estimate(), None);
+        }
+        let mut c = Calculator::default();
+        c.add(detention_entry("a", "uk_rf", 4, "года")).unwrap();
+        let mut fine = SelectedArticle::new("b", "b", "источник").with_document_id("uk_rf");
+        fine.manual_sanction = Some(Sanction::Fine {
+            amount: 20,
+            currency: "рублей".into(),
+        });
+        c.add(fine).unwrap();
+        assert_eq!(c.concurrent_detention_estimate(), None);
+    }
 
     #[test]
     fn review_counts_do_not_treat_literal_clauses_as_numeric() {
