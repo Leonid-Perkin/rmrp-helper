@@ -1,4 +1,5 @@
 mod search_worker;
+mod theme;
 mod user_templates;
 mod window_settings;
 
@@ -237,9 +238,9 @@ enum Section {
 impl Section {
     fn label(self) -> &'static str {
         match self {
-            Self::Laws => "Законодательство",
+            Self::Laws => "Справочник",
             Self::Favorites => "Избранное",
-            Self::Profiles => "Профили персонажей",
+            Self::Profiles => "Профили",
             Self::Binder => "РП-биндер",
             Self::Settings => "Настройки",
             Self::Calculator => "Калькулятор",
@@ -419,11 +420,7 @@ impl App {
             details_open: false,
             pending_window_apply: None,
         };
-        cc.egui_ctx.set_visuals(if app.light {
-            egui::Visuals::light()
-        } else {
-            egui::Visuals::dark()
-        });
+        theme::apply(&cc.egui_ctx, app.light);
         cc.egui_ctx.set_zoom_factor(app.scale);
         match loaded {
             Ok((db, documents)) => {
@@ -474,6 +471,17 @@ impl App {
             if let Some(article) = &self.selected {
                 ui.heading(format!("{} — {}", article.num, article.title));
                 ui.label(&article.doc_title);
+                if theme::primary(ui, "Копировать текст").clicked() {
+                    ui.ctx().copy_text(article.text.clone());
+                }
+                ui.separator();
+                ui.label(&article.text);
+                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
+                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
+                }
+                ui.separator();
+                ui.label("Санкции требуют ручной проверки по источнику.");
+                ui.add_space(8.0);
                 if ui.button("Добавить в калькулятор").clicked() {
                     let entry = SelectedArticle::new(
                         &article.stable_id,
@@ -509,21 +517,9 @@ impl App {
                 if ui.button("Копировать номер").clicked() {
                     ui.ctx().copy_text(article.num.clone());
                 }
-                if ui.button("Копировать текст").clicked() {
-                    ui.ctx().copy_text(article.text.clone());
-                }
-                ui.separator();
-                ui.label(&article.text);
-                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
-                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
-                }
-                ui.separator();
-                ui.label("Санкции требуют ручной проверки по источнику.");
             } else {
                 ui.heading("Выберите статью");
             }
-            ui.separator();
-            ui.label(rmrp_platform::hotkey_status());
         });
     }
 }
@@ -621,7 +617,8 @@ impl eframe::App for App {
                     self.compact = !self.compact;
                     ctx.request_repaint();
                 }
-                if self.compact {
+                if self.compact || window_settings::narrow_layout(width) {
+                    let before = self.section;
                     egui::ComboBox::from_id_salt("compact_section")
                         .selected_text(self.section.label())
                         .show_ui(ui, |ui| {
@@ -636,85 +633,41 @@ impl eframe::App for App {
                                 ui.selectable_value(&mut self.section, section, section.label());
                             }
                         });
+                    if self.section != before {
+                        self.details_open = false;
+                    }
                 }
             });
         });
         let narrow = self.compact || window_settings::narrow_layout(width);
-        if !self.compact {
+        if !narrow {
             egui::SidePanel::left(window_settings::navigation_id(
                 narrow,
                 width,
                 saved_navigation,
             ))
             .resizable(true)
+            .default_width(200.0)
             .max_width(window_settings::navigation_cap(width, narrow))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("RMRP-helper");
-                    ui.selectable_value(&mut self.section, Section::Laws, "Законодательство");
-                    ui.selectable_value(&mut self.section, Section::Favorites, "Избранное");
-                    ui.selectable_value(&mut self.section, Section::Profiles, "Профили персонажей");
-                    ui.selectable_value(&mut self.section, Section::Binder, "РП-биндер");
-                    ui.selectable_value(&mut self.section, Section::Settings, "Настройки");
-                    ui.selectable_value(&mut self.section, Section::Calculator, "Калькулятор");
-                    if ui.checkbox(&mut self.light, "Светлая тема").changed() {
-                        ctx.set_visuals(if self.light {
-                            egui::Visuals::light()
-                        } else {
-                            egui::Visuals::dark()
-                        });
-                    }
-                    if ui
-                        .add(egui::Slider::new(&mut self.scale, 0.75..=2.0).text("Масштаб"))
-                        .changed()
+                ui.heading("RMRP Helper");
+                ui.add_space(12.0);
+                for section in [
+                    Section::Laws,
+                    Section::Favorites,
+                    Section::Calculator,
+                    Section::Binder,
+                    Section::Profiles,
+                    Section::Settings,
+                ] {
+                    if theme::navigation_row(ui, section.label(), self.section == section).clicked()
                     {
-                        ctx.set_zoom_factor(self.scale);
-                    }
-                    ui.separator();
-                    if self.section != Section::Laws {
-                        return;
-                    }
-                    if let Some(org) = organization(&self.profiles[self.active].organization) {
-                        ui.heading("Быстрый поиск");
-                        ui.horizontal_wrapped(|ui| {
-                            for chip in org.chips {
-                                if ui.small_button(chip.label).clicked() {
-                                    let query = chip.query.to_lowercase().replace('ё', "е");
-                                    let doc = self.documents.iter().find(|doc| {
-                                        doc.title.to_lowercase().replace('ё', "е") == query
-                                            || doc.short.to_lowercase().replace('ё', "е") == query
-                                    });
-                                    if let Some(doc) = doc {
-                                        self.document = Some(doc.id.clone());
-                                        self.query.clear();
-                                    } else {
-                                        self.query = chip.query.to_owned();
-                                        self.document = None;
-                                    }
-                                    changed = true;
-                                }
-                            }
-                        });
-                        ui.separator();
-                    }
-                    ui.heading("Документы");
-                    if ui
-                        .selectable_label(self.document.is_none(), "Все документы")
-                        .clicked()
-                    {
-                        self.document = None;
-                        changed = true;
-                    }
-                    for doc in &self.documents {
-                        if ui
-                            .selectable_label(self.document.as_deref() == Some(&doc.id), &doc.title)
-                            .clicked()
-                        {
-                            self.document = Some(doc.id.clone());
-                            changed = true;
+                        if self.section != section {
+                            self.details_open = false;
                         }
+                        self.section = section;
                     }
-                });
+                }
             });
         }
         // Keep at least 240 points for the centre. Use a separate temporary
@@ -729,8 +682,23 @@ impl eframe::App for App {
                 .show(ctx, |ui| self.article_details(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if narrow
+                && self.details_open
+                && self.selected.is_some()
+                && matches!(self.section, Section::Laws | Section::Favorites)
+            {
+                if ui.button("← К списку").clicked()
+                    || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+                {
+                    self.details_open = false;
+                } else {
+                    self.article_details(ui);
+                    return;
+                }
+            }
             if self.section == Section::Calculator {
-                ui.heading("Калькулятор — ручная проверка");
+                egui::ScrollArea::vertical().id_salt("calculator_page").show(ui, |ui| {
+                ui.heading("Калькулятор наказаний");
                 ui.label("Протокол остаётся черновиком. Залог, административный арест и дополнительные санкции автоматически не рассчитываются.");
                 let counts = self.calculator.review_counts();
                 ui.label(format!(
@@ -755,7 +723,7 @@ impl eframe::App for App {
                     }
                 });
                 if let Some(message) = &self.calc_message { ui.label(message); }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Имя задержанного");
                     ui.text_edit_singleline(&mut self.detainee_name);
                 });
@@ -784,8 +752,7 @@ impl eframe::App for App {
                 });
                 let mut remove = None;
                 let entries = self.calculator.articles().to_vec();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for entry in entries {
+                for entry in entries {
                         ui.separator();
                         ui.strong(&entry.article);
                         ui.collapsing("Исходный текст", |ui| { ui.label(&entry.source); });
@@ -840,17 +807,29 @@ impl eframe::App for App {
                         }
                         if ui.button("Удалить статью").clicked() { remove = Some(entry.id().to_owned()); }
                     }
-                });
                 if let Some(id) = remove {
                     self.calc_confirm_concurrent = false;
                     self.calculator.remove(&id);
                     self.calc_clauses.remove(&id);
                 }
+                });
                 return;
             }
             if self.section == Section::Settings {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Настройки");
+                ui.strong("Внешний вид");
+                if ui.checkbox(&mut self.light, "Светлая тема").changed() {
+                    theme::apply(ctx, self.light);
+                }
+                if ui
+                    .add(egui::Slider::new(&mut self.scale, 0.75..=2.0).text("Масштаб"))
+                    .changed()
+                {
+                    ctx.set_zoom_factor(self.scale);
+                }
+                ui.separator();
+                ui.strong("Окно");
                 ui.label("Размеры окна заданы в пунктах интерфейса; оконная среда может изменить или отклонить запрос.");
                 ui.horizontal_wrapped(|ui| {
                     for (width, height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
@@ -863,6 +842,7 @@ impl eframe::App for App {
                 if ui.button(if fullscreen { "Выйти из полноэкранного режима" } else { "Полноэкранный режим" }).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
+                ui.label(rmrp_platform::hotkey_status());
                 ui.label("F10 переключает компактный режим только в активном окне. Положение окна на Wayland контролируется оконной средой. Внешнее сочетание может вызывать --toggle-window; доступность восстановления зависит от оконной среды. Трей и нативные глобальные клавиши пока не реализованы.");
                 ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
                 ui.label("Путь к файлу JSON:");
@@ -1169,12 +1149,20 @@ impl eframe::App for App {
                 });
                 return;
             }
-            ui.heading("Законодательство");
+            ui.heading("Справочник");
             if narrow && self.selected.is_some() && ui.button("Показать выбранную статью").clicked() {
                 self.details_open = true;
             }
-            changed |= ui.text_edit_singleline(&mut self.query).changed();
-            if self.compact {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Номер, название или текст статьи")
+                    .desired_width(f32::INFINITY),
+            );
+            changed |= search.changed();
+            if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
+                search.request_focus();
+            }
+            ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("compact_document")
                     .selected_text(self.documents.iter()
                         .find(|doc| Some(doc.id.as_str()) == self.document.as_deref())
@@ -1185,7 +1173,32 @@ impl eframe::App for App {
                             changed |= ui.selectable_value(&mut self.document, Some(doc.id.clone()), &doc.title).changed();
                         }
                     });
-            }
+            });
+            ui.collapsing("Быстрый поиск", |ui| {
+                if let Some(org) = organization(&self.profiles[self.active].organization) {
+                    ui.horizontal_wrapped(|ui| {
+                        for chip in org.chips {
+                            if ui.small_button(chip.label).clicked() {
+                                let query = chip.query.to_lowercase().replace('ё', "е");
+                                let doc = self.documents.iter().find(|doc| {
+                                    doc.title.to_lowercase().replace('ё', "е") == query
+                                        || doc.short.to_lowercase().replace('ё', "е") == query
+                                });
+                                if let Some(doc) = doc {
+                                    self.document = Some(doc.id.clone());
+                                    self.query.clear();
+                                } else {
+                                    self.query = chip.query.to_owned();
+                                    self.document = None;
+                                }
+                                changed = true;
+                            }
+                        }
+                    });
+                } else {
+                    ui.label("Выберите организацию в профиле.");
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Категория");
                 changed |= ui.selectable_value(&mut self.category, String::new(), "Все").changed();
@@ -1208,32 +1221,21 @@ impl eframe::App for App {
                     ""
                 }
             ));
-            egui::ScrollArea::vertical().show_rows(ui, 24.0, self.results.len(), |ui, range| {
+            if self.results.is_empty() && !self.searching && self.search_due.is_none() {
+                ui.label("Нет результатов. Измените запрос или фильтры.");
+            }
+            egui::ScrollArea::vertical().show_rows(ui, 34.0, self.results.len(), |ui, range| {
                 for result in &self.results[range] {
                     let a = &result.article;
-                    if ui
-                        .button(format!("{} · {} — {}", a.doc_short, a.num, a.title))
-                        .clicked()
-                    {
+                    let label = format!("{} · {} — {}", a.doc_short, a.num, a.title);
+                    let active = self.selected.as_ref().is_some_and(|selected| selected.stable_id == a.stable_id);
+                    if theme::navigation_row(ui, &label, active).clicked() {
                         self.selected = Some(a.clone());
                         self.details_open = true;
                     }
                 }
             });
         });
-        if narrow
-            && self.details_open
-            && self.selected.is_some()
-            && matches!(self.section, Section::Laws | Section::Favorites)
-        {
-            let mut open = self.details_open;
-            egui::Window::new("Выбранная статья")
-                .open(&mut open)
-                .default_width((ctx.screen_rect().width() - 24.0).clamp(200.0, 600.0))
-                .default_height((ctx.screen_rect().height() - 24.0).clamp(180.0, 600.0))
-                .show(ctx, |ui| self.article_details(ui));
-            self.details_open = open;
-        }
         if self.pending_settings.is_some() {
             egui::Window::new("Заменить текущие настройки?")
                 .collapsible(false)
@@ -1251,7 +1253,7 @@ impl eframe::App for App {
                             self.active = settings.active;
                             self.favorites = settings.favorites;
                             self.templates = settings.templates;
-                            ctx.set_visuals(if self.light { egui::Visuals::light() } else { egui::Visuals::dark() });
+                            theme::apply(ctx, self.light);
                             ctx.set_zoom_factor(self.scale);
                             self.window_layout.merge_from(&settings.window_layout);
                             self.pending_window_apply = (settings.window_layout != window_settings::WindowLayout::default())
@@ -1299,6 +1301,7 @@ impl eframe::App for App {
         }
         if changed {
             self.selected = None;
+            self.details_open = false;
             self.search_generation = self.search_generation.wrapping_add(1);
             self.results.clear();
             self.searching = false;
