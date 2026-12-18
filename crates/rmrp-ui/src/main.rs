@@ -1,5 +1,6 @@
 mod search_worker;
 mod user_templates;
+mod window_settings;
 
 use eframe::egui;
 use rmrp_core::{
@@ -21,6 +22,7 @@ struct Appearance {
     active: usize,
     favorites: Vec<Favorite>,
     templates: Vec<user_templates::UserTemplate>,
+    window_layout: window_settings::WindowLayout,
 }
 
 impl Default for Appearance {
@@ -32,6 +34,7 @@ impl Default for Appearance {
             active: 0,
             favorites: Vec::new(),
             templates: Vec::new(),
+            window_layout: Default::default(),
         }
     }
 }
@@ -42,6 +45,18 @@ struct SettingsArchive {
     format: String,
     version: u32,
     settings: Appearance,
+}
+
+fn validate_settings(settings: &Appearance) -> Result<(), String> {
+    if !settings.scale.is_finite()
+        || !(0.75..=2.0).contains(&settings.scale)
+        || settings.profiles.is_empty()
+        || settings.active >= settings.profiles.len()
+        || !settings.window_layout.valid()
+    {
+        return Err("Некорректные настройки масштаба, окна или профиля.".into());
+    }
+    Ok(())
 }
 
 fn read_settings(path: &str) -> Result<Appearance, String> {
@@ -61,28 +76,28 @@ fn read_settings(path: &str) -> Result<Appearance, String> {
         return Err("Неподдерживаемый формат или версия файла.".into());
     }
     let settings = archive.settings;
-    if !settings.scale.is_finite()
-        || !(0.75..=2.0).contains(&settings.scale)
-        || settings.profiles.is_empty()
-        || settings.active >= settings.profiles.len()
-    {
-        return Err("Некорректные настройки масштаба или профиля.".into());
-    }
+    validate_settings(&settings)?;
     Ok(settings)
 }
 
 fn write_settings(path: &str, settings: Appearance) -> Result<(), String> {
+    use std::io::Write;
+    validate_settings(&settings)?;
     let archive = SettingsArchive {
         format: "rmrp-helper-settings".into(),
         version: 1,
         settings,
     };
-    let file = std::fs::OpenOptions::new()
+    let bytes = serde_json::to_vec_pretty(&archive).map_err(|error| error.to_string())?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("Файл больше 4 МиБ.".into());
+    }
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|error| error.to_string())?;
-    serde_json::to_writer_pretty(&file, &archive).map_err(|error| error.to_string())?;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())
 }
 
@@ -138,19 +153,7 @@ fn import_favorites(path: &str, favorites: &mut Vec<Favorite>) -> Result<usize, 
     }
     let imported: Vec<Favorite> =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let mut ids = std::collections::HashSet::new();
-    for favorite in &imported {
-        if favorite.stable_id.is_empty()
-            || favorite.stable_id.len() > 128
-            || !favorite
-                .stable_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || !ids.insert(&favorite.stable_id)
-        {
-            return Err("Некорректный или повторяющийся ID закладки.".into());
-        }
-    }
+    validate_favorites(&imported)?;
     let before = favorites.len();
     let existing: std::collections::HashSet<_> = favorites
         .iter()
@@ -164,13 +167,36 @@ fn import_favorites(path: &str, favorites: &mut Vec<Favorite>) -> Result<usize, 
     Ok(favorites.len() - before)
 }
 
+fn validate_favorites(favorites: &[Favorite]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    for favorite in favorites {
+        if favorite.stable_id.is_empty()
+            || favorite.stable_id.len() > 128
+            || !favorite
+                .stable_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !ids.insert(&favorite.stable_id)
+        {
+            return Err("Некорректный или повторяющийся ID закладки.".into());
+        }
+    }
+    Ok(())
+}
+
 fn export_favorites(path: &str, favorites: &[Favorite]) -> Result<(), String> {
-    let file = std::fs::OpenOptions::new()
+    use std::io::Write;
+    validate_favorites(favorites)?;
+    let bytes = serde_json::to_vec_pretty(favorites).map_err(|error| error.to_string())?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("Файл больше 2 МиБ.".into());
+    }
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|error| error.to_string())?;
-    serde_json::to_writer_pretty(&file, favorites).map_err(|error| error.to_string())?;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())
 }
 
@@ -244,6 +270,9 @@ struct App {
     calc_clauses: std::collections::HashMap<String, String>,
     detainee_name: String,
     calc_message: Option<String>,
+    window_layout: window_settings::WindowLayout,
+    details_open: bool,
+    pending_window_apply: Option<window_settings::WindowRestore>,
 }
 
 impl App {
@@ -302,6 +331,13 @@ impl App {
             calc_clauses: std::collections::HashMap::new(),
             detainee_name: String::new(),
             calc_message: None,
+            window_layout: if appearance.window_layout.valid() {
+                appearance.window_layout
+            } else {
+                Default::default()
+            },
+            details_open: false,
+            pending_window_apply: None,
         };
         cc.egui_ctx.set_visuals(if app.light {
             egui::Visuals::light()
@@ -349,7 +385,62 @@ impl App {
             active: self.active,
             favorites: self.favorites.clone(),
             templates: self.templates.clone(),
+            window_layout: self.window_layout.clone(),
         }
+    }
+
+    fn article_details(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(article) = &self.selected {
+                ui.heading(format!("{} — {}", article.num, article.title));
+                ui.label(&article.doc_title);
+                if ui.button("Добавить в калькулятор").clicked() {
+                    let entry = SelectedArticle::new(
+                        &article.stable_id,
+                        format!(
+                            "{} · {} — {}",
+                            article.doc_short, article.num, article.title
+                        ),
+                        &article.text,
+                    );
+                    self.calc_message = Some(match self.calculator.add(entry) {
+                        Ok(()) => "Статья добавлена в калькулятор.".into(),
+                        Err(_) => "Статья уже добавлена или не имеет устойчивого ID.".into(),
+                    });
+                }
+                let bookmarked = self
+                    .favorites
+                    .iter()
+                    .any(|f| f.stable_id == article.stable_id);
+                if ui
+                    .button(if bookmarked {
+                        "Убрать из избранного"
+                    } else {
+                        "В избранное"
+                    })
+                    .clicked()
+                {
+                    toggle_favorite(&mut self.favorites, &article.stable_id);
+                }
+                if ui.button("Копировать номер").clicked() {
+                    ui.ctx().copy_text(article.num.clone());
+                }
+                if ui.button("Копировать текст").clicked() {
+                    ui.ctx().copy_text(article.text.clone());
+                }
+                ui.separator();
+                ui.label(&article.text);
+                if let Some(doc) = self.documents.iter().find(|doc| doc.id == article.doc_id) {
+                    ui.hyperlink_to("Оригинальная публикация", &doc.url);
+                }
+                ui.separator();
+                ui.label("Санкции требуют ручной проверки по источнику.");
+            } else {
+                ui.heading("Выберите статью");
+            }
+            ui.separator();
+            ui.label(rmrp_platform::hotkey_status());
+        });
     }
 }
 
@@ -359,6 +450,40 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Zoom changes take effect on the next pass. Issue size requests only
+        // then so egui-winit converts points using the imported zoom.
+        let applying_layout = if let Some(restore) = &mut self.pending_window_apply {
+            match restore.advance(ctx) {
+                window_settings::RestoreProgress::Waiting => {}
+                window_settings::RestoreProgress::Requested => {
+                    self.pending_window_apply = None;
+                    self.settings_message = Some(
+                        "Настройки импортированы; оконной среде отправлен запрос изменения окна."
+                            .into(),
+                    );
+                }
+                window_settings::RestoreProgress::TimedOut => {
+                    self.pending_window_apply = None;
+                    self.settings_message = Some(
+                        "Оконная среда не подтвердила выход из развёрнутого режима; размер не запрошен.".into(),
+                    );
+                }
+            }
+            true
+        } else {
+            false
+        };
+        let width = ctx.screen_rect().width();
+        let saved_navigation =
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new("navigation"))
+                .map_or(200.0, |state| state.rect.width());
+        let narrow = window_settings::narrow_layout(width);
+        if !applying_layout {
+            self.window_layout.capture(
+                ctx,
+                !narrow && matches!(self.section, Section::Laws | Section::Favorites),
+            );
+        }
         for response in self.worker.responses.try_iter() {
             if response.generation != self.search_generation {
                 continue;
@@ -380,9 +505,15 @@ impl eframe::App for App {
             }
         }
         let mut changed = false;
-        egui::SidePanel::left("navigation")
-            .resizable(true)
-            .show(ctx, |ui| {
+        egui::SidePanel::left(window_settings::navigation_id(
+            narrow,
+            width,
+            saved_navigation,
+        ))
+        .resizable(true)
+        .max_width(window_settings::navigation_cap(width, narrow))
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("RMRP-helper");
                 ui.selectable_value(&mut self.section, Section::Laws, "Законодательство");
                 ui.selectable_value(&mut self.section, Section::Favorites, "Избранное");
@@ -438,82 +569,28 @@ impl eframe::App for App {
                     self.document = None;
                     changed = true;
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for doc in &self.documents {
-                        if ui
-                            .selectable_label(self.document.as_deref() == Some(&doc.id), &doc.title)
-                            .clicked()
-                        {
-                            self.document = Some(doc.id.clone());
-                            changed = true;
-                        }
+                for doc in &self.documents {
+                    if ui
+                        .selectable_label(self.document.as_deref() == Some(&doc.id), &doc.title)
+                        .clicked()
+                    {
+                        self.document = Some(doc.id.clone());
+                        changed = true;
                     }
-                });
+                }
             });
-        egui::SidePanel::right("details")
-            .resizable(true)
-            .default_width(400.0)
-            .show_animated(
-                ctx,
-                matches!(self.section, Section::Laws | Section::Favorites),
-                |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(article) = &self.selected {
-                            ui.heading(format!("{} — {}", article.num, article.title));
-                            ui.label(&article.doc_title);
-                            if ui.button("Добавить в калькулятор").clicked() {
-                                let entry = SelectedArticle::new(
-                                    &article.stable_id,
-                                    format!(
-                                        "{} · {} — {}",
-                                        article.doc_short, article.num, article.title
-                                    ),
-                                    &article.text,
-                                );
-                                self.calc_message = Some(match self.calculator.add(entry) {
-                                    Ok(()) => "Статья добавлена в калькулятор.".into(),
-                                    Err(_) => {
-                                        "Статья уже добавлена или не имеет устойчивого ID.".into()
-                                    }
-                                });
-                            }
-                            let bookmarked = self
-                                .favorites
-                                .iter()
-                                .any(|f| f.stable_id == article.stable_id);
-                            if ui
-                                .button(if bookmarked {
-                                    "Убрать из избранного"
-                                } else {
-                                    "В избранное"
-                                })
-                                .clicked()
-                            {
-                                toggle_favorite(&mut self.favorites, &article.stable_id);
-                            }
-                            if ui.button("Копировать номер").clicked() {
-                                ui.ctx().copy_text(article.num.clone());
-                            }
-                            if ui.button("Копировать текст").clicked() {
-                                ui.ctx().copy_text(article.text.clone());
-                            }
-                            ui.separator();
-                            ui.label(&article.text);
-                            if let Some(doc) =
-                                self.documents.iter().find(|doc| doc.id == article.doc_id)
-                            {
-                                ui.hyperlink_to("Оригинальная публикация", &doc.url);
-                            }
-                            ui.separator();
-                            ui.label("Санкции требуют ручной проверки по источнику.");
-                        } else {
-                            ui.heading("Выберите статью");
-                        }
-                        ui.separator();
-                        ui.label(rmrp_platform::hotkey_status());
-                    });
-                },
-            );
+        });
+        // Keep at least 240 points for the centre. Use a separate temporary
+        // panel state when constrained so resizing does not erase the user's
+        // preferred wide-screen width.
+        let details_cap = window_settings::details_cap(ctx.available_rect().width());
+        if !narrow && matches!(self.section, Section::Laws | Section::Favorites) {
+            egui::SidePanel::right(window_settings::details_id(ctx, details_cap))
+                .resizable(true)
+                .default_width(400.0)
+                .max_width(details_cap)
+                .show(ctx, |ui| self.article_details(ui));
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.section == Section::Calculator {
                 ui.heading("Калькулятор — ручная проверка");
@@ -577,7 +654,21 @@ impl eframe::App for App {
                 return;
             }
             if self.section == Section::Settings {
+                egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Настройки");
+                ui.label("Размеры окна заданы в пунктах интерфейса; оконная среда может изменить или отклонить запрос.");
+                ui.horizontal_wrapped(|ui| {
+                    for (width, height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+                        if ui.button(format!("{width:.0} × {height:.0}")).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, height)));
+                        }
+                    }
+                });
+                let fullscreen = ctx.input(|input| input.viewport().fullscreen == Some(true));
+                if ui.button(if fullscreen { "Выйти из полноэкранного режима" } else { "Полноэкранный режим" }).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
+                ui.label("Положение окна на Wayland контролируется оконной средой. Глобальные клавиши и трей пока не реализованы.");
                 ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
                 ui.label("Путь к файлу JSON:");
                 ui.text_edit_singleline(&mut self.settings_path);
@@ -600,6 +691,7 @@ impl eframe::App for App {
                 if let Some(message) = &self.settings_message {
                     ui.label(message);
                 }
+                });
                 return;
             }
             if self.section == Section::Favorites {
@@ -672,6 +764,7 @@ impl eframe::App for App {
                                     .clicked()
                                 {
                                     self.selected = Some(result.article);
+                                    self.details_open = true;
                                 }
                             }
                             Some(Ok(None)) => {
@@ -882,6 +975,9 @@ impl eframe::App for App {
                 return;
             }
             ui.heading("Законодательство");
+            if narrow && self.selected.is_some() && ui.button("Показать выбранную статью").clicked() {
+                self.details_open = true;
+            }
             changed |= ui.text_edit_singleline(&mut self.query).changed();
             ui.horizontal(|ui| {
                 ui.label("Категория");
@@ -913,10 +1009,24 @@ impl eframe::App for App {
                         .clicked()
                     {
                         self.selected = Some(a.clone());
+                        self.details_open = true;
                     }
                 }
             });
         });
+        if narrow
+            && self.details_open
+            && self.selected.is_some()
+            && matches!(self.section, Section::Laws | Section::Favorites)
+        {
+            let mut open = self.details_open;
+            egui::Window::new("Выбранная статья")
+                .open(&mut open)
+                .default_width((ctx.screen_rect().width() - 24.0).clamp(200.0, 600.0))
+                .default_height((ctx.screen_rect().height() - 24.0).clamp(180.0, 600.0))
+                .show(ctx, |ui| self.article_details(ui));
+            self.details_open = open;
+        }
         if self.pending_settings.is_some() {
             egui::Window::new("Заменить текущие настройки?")
                 .collapsible(false)
@@ -936,6 +1046,10 @@ impl eframe::App for App {
                             self.templates = settings.templates;
                             ctx.set_visuals(if self.light { egui::Visuals::light() } else { egui::Visuals::dark() });
                             ctx.set_zoom_factor(self.scale);
+                            self.window_layout.merge_from(&settings.window_layout);
+                            self.pending_window_apply = (settings.window_layout != window_settings::WindowLayout::default())
+                                .then(|| window_settings::WindowRestore::new(settings.window_layout));
+                            ctx.request_repaint();
                             self.settings_message = Some("Настройки импортированы.".into());
                     }
                 });
@@ -1115,7 +1229,14 @@ mod tests {
         std::fs::write(&path, "[{\"stable_id\":\"\"}]").unwrap();
         assert!(import_favorites(name, &mut existing).is_err());
         assert_eq!(existing.len(), 2);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let oversized = vec![Favorite {
+            stable_id: "id-1".into(),
+            comment: "x".repeat(2 * 1024 * 1024),
+            ..Default::default()
+        }];
+        assert!(export_favorites(name, &oversized).is_err());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1136,6 +1257,13 @@ mod tests {
                 text: "/me {имя}".into(),
                 ..Default::default()
             }],
+            window_layout: window_settings::WindowLayout {
+                inner_size: Some([1280.0, 720.0]),
+                navigation_width: Some(240.0),
+                details_width: Some(400.0),
+                maximized: Some(false),
+                fullscreen: Some(true),
+            },
             ..Default::default()
         };
         write_settings(name, settings).unwrap();
@@ -1143,8 +1271,38 @@ mod tests {
         let restored = read_settings(name).unwrap();
         assert!(restored.light);
         assert_eq!(restored.templates[0].text, "/me {имя}");
+        assert_eq!(restored.window_layout.inner_size, Some([1280.0, 720.0]));
+        assert_eq!(restored.window_layout.navigation_width, Some(240.0));
+        assert_eq!(restored.window_layout.fullscreen, Some(true));
+        std::fs::write(&path, r#"{"format":"rmrp-helper-settings","version":1,"settings":{"window_layout":{"inner_size":[1,2]}}}"#).unwrap();
+        assert!(read_settings(name).is_err());
+        std::fs::write(
+            &path,
+            r#"{"format":"rmrp-helper-settings","version":1,"settings":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(read_settings(name).unwrap().window_layout.inner_size, None);
+        std::fs::write(
+            &path,
+            r#"{"format":"rmrp-helper-settings","version":1,"settings":{"light":true,"scale":1.5,"profiles":[{"name":"Тест"}],"active":0,"favorites":[{"stable_id":"id-1","folder":"Папка"}],"templates":[{"title":"Отыгровка","text":"/me {имя}"}]}}"#,
+        )
+        .unwrap();
+        let legacy = read_settings(name).unwrap();
+        assert_eq!(legacy.profiles[0].name, "Тест");
+        assert_eq!(legacy.favorites[0].stable_id, "id-1");
+        assert_eq!(legacy.templates[0].text, "/me {имя}");
+        assert_eq!(legacy.window_layout, Default::default());
         std::fs::write(&path, "{}").unwrap();
         assert!(read_settings(name).is_err());
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let oversized = Appearance {
+            profiles: vec![UserProfile {
+                name: "x".repeat(4 * 1024 * 1024),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(write_settings(name, oversized).is_err());
+        assert!(!path.exists());
     }
 }
