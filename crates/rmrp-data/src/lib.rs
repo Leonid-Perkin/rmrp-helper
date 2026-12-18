@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt, path::PathBuf};
 pub use storage::{open_database, open_database_with_backup};
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 const EMBEDDED: &str = include_str!("../../../rmrp_data.json");
 
@@ -403,6 +404,27 @@ pub fn list_articles(
     read_results(&mut rows)
 }
 
+/// Browse a bounded page with optional source-data filters.
+pub fn list_filtered(conn: &Connection, options: &SearchOptions<'_>) -> Result<Vec<SearchResult>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.source_index, a.data, i.stable_id FROM rmrp_articles a
+         LEFT JOIN rmrp_article_ids i ON i.doc_id=a.doc_id AND i.source_index=a.source_index
+         WHERE (?1 IS NULL OR a.doc_id=?1)
+           AND (?2 IS NULL OR json_extract(a.data,'$.cat')=?2)
+           AND (?3 IS NULL OR json_extract(a.data,'$.subcat')=?3)
+           AND (?4 IS NULL OR (length(trim(coalesce(json_extract(a.data,'$.punishment'),'')))>0)=?4)
+         ORDER BY a.source_index LIMIT ?5",
+    )?;
+    let mut rows = stmt.query(params![
+        options.doc_id,
+        options.category,
+        options.subcategory,
+        options.has_punishment,
+        options.limit.min(1000) as i64
+    ])?;
+    read_results(&mut rows)
+}
+
 /// Full-text token search. All alphanumeric tokens must match; punctuation is
 /// treated as a separator, never as FTS syntax. Empty/tokenless queries return
 /// no results. Exact normalized article numbers rank first, then FTS5 BM25,
@@ -447,6 +469,135 @@ pub fn search_fts(
     read_results(&mut rows)
 }
 
+/// Filters for [`search_extended`]. Category and subcategory are exact values;
+/// `has_punishment` tests whether the trimmed punishment text is nonempty.
+#[derive(Debug, Default, Clone)]
+pub struct SearchOptions<'a> {
+    pub doc_id: Option<&'a str>,
+    pub category: Option<&'a str>,
+    pub subcategory: Option<&'a str>,
+    pub has_punishment: Option<bool>,
+    pub limit: usize,
+}
+
+fn folded(value: &str) -> String {
+    value
+        .to_lowercase()
+        .nfd()
+        // Breve is part of the Russian letter «й», not an optional accent.
+        .filter(|c| !is_combining_mark(*c) || *c == '\u{306}')
+        .collect()
+}
+
+fn synonyms(q: &str) -> &'static [&'static str] {
+    match q {
+        "дм" => &["dm", "death match", "4.10"],
+        "dm" => &["дм", "death match", "4.10"],
+        "пг" => &["pg", "power gaming", "4.8"],
+        "pg" => &["пг", "power gaming", "4.8"],
+        "дб" => &["db", "driveby", "4.13"],
+        "db" => &["дб", "driveby", "4.13"],
+        "ск" => &["sk", "spawn kill", "4.14"],
+        "sk" => &["ск", "spawn kill", "4.14"],
+        "рк" => &["rk", "revenge kill", "4.9"],
+        "rk" => &["рк", "revenge kill", "4.9"],
+        "тк" => &["tk", "team kill", "4.15"],
+        "tk" => &["тк", "team kill", "4.15"],
+        "мг" => &["mg", "metagaming", "4.11"],
+        "mg" => &["мг", "metagaming", "4.11"],
+        "нрд" => &["nrd", "non rp drive", "4.12"],
+        "nrd" => &["нрд", "non rp drive", "4.12"],
+        "нрп" => &["nrp", "non rp", "4.1"],
+        "nrp" => &["нрп", "non rp", "4.1"],
+        "nonrp" => &["нрп", "nrp", "non rp", "4.1"],
+        "лрп" => &["lrp", "leave rp", "4.19"],
+        "lrp" => &["лрп", "leave rp", "4.19"],
+        "ппо" => &["первого отката", "4.21"],
+        "зз" => &["зеленая зона", "зеленой зоне", "4.1.4"],
+        "зот" => &["закрытых и охраняемых", "86-фз", "охраняемых"],
+        "пдд" => &["правила дорожного движения", "90-фз"],
+        "фсин" => &["66-фз", "тюрьма"],
+        "фсб" => &["78-фз", "безопасности"],
+        "мвд" => &["полиции", "74-фз"],
+        "полиция" => &["74-фз", "мвд"],
+        "оружие" => &["34-фз", "оружии", "63"],
+        "миранда" => &["права", "хранить молчание"],
+        _ => &[],
+    }
+}
+
+/// Read-only literal substring search over article text, number, title and its
+/// document's title/short name. Whole-query synonyms mirror app.js. Unicode
+/// case and optional combining marks are folded (including е/ё); the breve in
+/// «й» is retained. Empty or
+/// mark-only queries return no results; queries over 4096 bytes are rejected.
+/// Exact article numbers rank first, then direct matches, then synonyms, with
+/// source order as a tie-breaker. The limit is capped at 1000.
+///
+/// This deliberately scans authoritative JSON rather than modifying the v3
+/// FTS schema or relying on potentially older normalized caches.
+pub fn search_extended(
+    conn: &Connection,
+    query: &str,
+    options: &SearchOptions<'_>,
+) -> Result<Vec<SearchResult>> {
+    if query.len() > 4096 {
+        return Err(Error::InvalidData("search query is too long".into()));
+    }
+    let q = folded(query.trim());
+    if q.is_empty() || !q.chars().any(char::is_alphanumeric) || options.limit == 0 {
+        return Ok(Vec::new());
+    }
+    let alternatives: Vec<String> = synonyms(&q).iter().map(|s| folded(s)).collect();
+    let mut stmt = conn.prepare(
+        "SELECT a.source_index, a.data, i.stable_id, d.data FROM rmrp_articles a
+         JOIN rmrp_documents d ON d.id=a.doc_id
+         LEFT JOIN rmrp_article_ids i ON i.doc_id=a.doc_id AND i.source_index=a.source_index
+         WHERE (?1 IS NULL OR a.doc_id=?1) ORDER BY a.source_index",
+    )?;
+    let mut rows = stmt.query([options.doc_id])?;
+    let limit = options.limit.min(1000);
+    let mut matches: [Vec<SearchResult>; 3] = Default::default();
+    while let Some(row) = rows.next()? {
+        let result = read_result(row)?;
+        let article = &result.article;
+        if options.category.is_some_and(|v| article.cat != v)
+            || options.subcategory.is_some_and(|v| article.subcat != v)
+            || options
+                .has_punishment
+                .is_some_and(|v| !article.punishment.trim().is_empty() != v)
+        {
+            continue;
+        }
+        let doc: Document = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        let fields = [
+            &article.text,
+            &article.num,
+            &article.title,
+            &doc.title,
+            &doc.short,
+        ]
+        .map(|s| folded(s));
+        let direct = fields.iter().any(|f| f.contains(&q));
+        let alternative = alternatives
+            .iter()
+            .any(|term| fields.iter().any(|f| f.contains(term)));
+        if direct || alternative {
+            let rank = if fields[1] == q {
+                0
+            } else if direct {
+                1
+            } else {
+                2
+            };
+            if matches[rank].len() < limit {
+                matches[rank].push(result);
+            }
+        }
+    }
+    Ok(matches.into_iter().flatten().take(limit).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +605,83 @@ mod tests {
         collections::{HashMap, HashSet},
         path::Path,
     };
+
+    #[test]
+    fn russian_breve_is_not_erased_by_search_normalization() {
+        assert_ne!(folded("й"), folded("и"));
+        assert_eq!(folded("ё"), folded("е\u{308}"));
+        assert_eq!(folded("сё"), folded("се"));
+        assert_eq!(folded("е\u{301}"), folded("е"));
+    }
+
+    #[test]
+    fn extended_search_preserves_schema_and_handles_unicode_filters_and_synonyms() {
+        let mut data = Dataset::embedded().unwrap();
+        data.documents.truncate(1);
+        let id = data.documents[0].id.clone();
+        data.documents[0].title = "Докуме\u{301}нт Ёж".into();
+        data.articles.retain(|a| a.doc_id == id);
+        data.articles.truncate(2);
+        assert_eq!(data.articles.len(), 2);
+        data.articles[0].title = "Съёмка".into();
+        data.articles[0].num = "4.10".into();
+        data.articles[0].punishment = "штраф".into();
+        data.articles[1].punishment = " ".into();
+        let mut conn = Connection::open_in_memory().unwrap();
+        import(&mut conn, &data).unwrap();
+        let schema: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='rmrp_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let opts = SearchOptions {
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            search_extended(&conn, "съе\u{308}мка", &opts)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            search_extended(&conn, "документ еж", &opts).unwrap().len(),
+            2
+        );
+        assert!(search_extended(&conn, "дм", &opts)
+            .unwrap()
+            .iter()
+            .any(|r| r.article.num == "4.10"));
+        let filtered = SearchOptions {
+            has_punishment: Some(true),
+            category: Some(&data.articles[0].cat),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            search_extended(&conn, "документ", &filtered).unwrap().len(),
+            1
+        );
+        assert!(search_extended(&conn, "\u{301}", &opts).unwrap().is_empty());
+        assert!(search_extended(&conn, &"a".repeat(4097), &opts).is_err());
+        assert!(
+            search_extended(&conn, "документ", &SearchOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            schema,
+            conn.query_row(
+                "SELECT sql FROM sqlite_master WHERE name='rmrp_fts'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap()
+        );
+        storage::validate_current(&conn).unwrap();
+    }
 
     pub(crate) fn legacy_db(
         path: &Path,
