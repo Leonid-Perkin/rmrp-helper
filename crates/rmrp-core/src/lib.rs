@@ -1,7 +1,9 @@
 //! Domain types for profiles, sanctions, templates and manually reviewed protocols.
-//! No sanction is inferred from article text and no aggregation rule is assumed.
+//! The optional sanctions parser extracts preliminary readings of explicit text;
+//! it does not determine applicability, aggregate sanctions, or alter protocols.
 
 pub mod organizations;
+pub mod sanctions;
 
 /// Character information. Missing or blank values are not invented.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
