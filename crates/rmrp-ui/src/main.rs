@@ -247,7 +247,62 @@ impl Section {
     }
 }
 
+struct WindowRequests {
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WindowRequests {
+    fn start(path: std::path::PathBuf, ctx: egui::Context) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        let pending = std::sync::Arc::new(AtomicBool::new(false));
+        let producer = pending.clone();
+        let (stop, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("window-request".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) =
+                    receiver.recv_timeout(Duration::from_millis(300))
+                {
+                    match rmrp_platform::consume_window_toggle(&path) {
+                        Ok(true) => {
+                            producer.store(true, Ordering::Release);
+                            ctx.request_repaint();
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("Window request failed: {error}");
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            pending,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn take(&self) -> bool {
+        self.pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+impl Drop for WindowRequests {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct App {
+    window_requests: Option<WindowRequests>,
     light: bool,
     scale: f32,
     db: Option<Connection>,
@@ -293,7 +348,7 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, request_path: std::path::PathBuf) -> Self {
         let appearance: Appearance = cc
             .storage
             .and_then(|storage| eframe::get_value(storage, "appearance"))
@@ -302,7 +357,11 @@ impl App {
         // This avoids racing two first-run schema migrations.
         let loaded = Self::load();
         let database_ready = loaded.is_ok();
+        let window_requests = WindowRequests::start(request_path, cc.egui_ctx.clone())
+            .map_err(|error| eprintln!("Window shortcuts unavailable: {error}"))
+            .ok();
         let mut app = Self {
+            window_requests,
             light: appearance.light,
             scale: if appearance.scale.is_finite() {
                 appearance.scale.clamp(0.75, 2.0)
@@ -475,6 +534,17 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.window_requests.as_ref().is_some_and(WindowRequests::take) {
+            // The compositor owns focus and minimization, especially on Wayland.
+            // If visibility is unknown, prefer requesting restore over hiding.
+            let minimized = ctx.input(|input| input.viewport().minimized);
+            if minimized == Some(false) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
         // Zoom changes take effect on the next pass. Issue size requests only
         // then so egui-winit converts points using the imported zoom.
         let applying_layout = if let Some(restore) = &mut self.pending_window_apply {
@@ -789,7 +859,7 @@ impl eframe::App for App {
                 if ui.button(if fullscreen { "Выйти из полноэкранного режима" } else { "Полноэкранный режим" }).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
-                ui.label("F10 переключает компактный режим только в активном окне. Положение окна на Wayland контролируется оконной средой. Глобальные клавиши и трей пока не реализованы.");
+                ui.label("F10 переключает компактный режим только в активном окне. Положение окна на Wayland контролируется оконной средой. Внешнее сочетание может вызывать --toggle-window; доступность восстановления зависит от оконной среды. Трей и нативные глобальные клавиши пока не реализованы.");
                 ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
                 ui.label("Путь к файлу JSON:");
                 ui.text_edit_singleline(&mut self.settings_path);
@@ -1253,12 +1323,19 @@ impl eframe::App for LaunchError {
     }
 }
 
-fn acquire_instance() -> Result<rmrp_platform::SingleInstance, String> {
+fn instance_directory() -> Result<std::path::PathBuf, String> {
     let path = rmrp_data::default_database_path().map_err(|error| error.to_string())?;
     let dir = path.parent().ok_or("Каталог данных недоступен.")?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    rmrp_platform::SingleInstance::try_acquire(dir.join("instance.lock"))
-        .map_err(|error| error.to_string())
+    Ok(dir.to_owned())
+}
+
+fn show_launch_error(error: String) -> eframe::Result {
+    eframe::run_native(
+        "RMRP-helper — ошибка запуска",
+        eframe::NativeOptions::default(),
+        Box::new(move |_| Ok(Box::new(LaunchError(error)))),
+    )
 }
 
 /// Validate the packaged executable and its embedded database without opening
@@ -1283,7 +1360,8 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> eframe::Result {
-    match std::env::args().nth(1).as_deref() {
+    let argument = std::env::args().nth(1);
+    match argument.as_deref() {
         Some("--version") => {
             println!("RMRP-helper {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -1297,20 +1375,30 @@ fn main() -> eframe::Result {
         }
         _ => {}
     }
-    let _guard = match acquire_instance() {
-        Ok(guard) => guard,
-        Err(error) => {
-            return eframe::run_native(
-                "RMRP-helper — ошибка запуска",
-                eframe::NativeOptions::default(),
-                Box::new(move |_| Ok(Box::new(LaunchError(error)))),
-            );
-        }
+    let dir = match instance_directory() {
+        Ok(dir) => dir,
+        Err(error) => return show_launch_error(error),
     };
+    let request_path = dir.join("window-toggle.request");
+    let _guard = match rmrp_platform::SingleInstance::try_acquire(dir.join("instance.lock")) {
+        Ok(guard) => guard,
+        Err(rmrp_platform::SingleInstanceError::AlreadyRunning)
+            if argument.as_deref() == Some("--toggle-window") =>
+        {
+            if let Err(error) = rmrp_platform::request_window_toggle(&request_path) {
+                eprintln!("Window request failed: {error}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Err(error) => return show_launch_error(error.to_string()),
+    };
+    // Discard requests left by a previous process; the new window is visible.
+    let _ = rmrp_platform::consume_window_toggle(&request_path);
     eframe::run_native(
-        "RMRP-helper 2.0 — разработка",
+        "RMRP-helper 0.1.0 — Preview",
         eframe::NativeOptions::default(),
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, request_path)))),
     )
 }
 
