@@ -28,6 +28,41 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      - name: Verify Windows executable and prepare portable package
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rmrp-ui.exe dist/RMRP-helper-windows-x86_64.exe
+          & ./dist/RMRP-helper-windows-x86_64.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
+          & ./dist/RMRP-helper-windows-x86_64.exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw 'Self-check failed' }
+          Push-Location dist
+          $hash = (Get-FileHash RMRP-helper-windows-x86_64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  RMRP-helper-windows-x86_64.exe" | Set-Content -Encoding ascii RMRP-helper-windows-x86_64.exe.sha256
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        with:
+          name: rmrp-helper-windows-x86_64
+          path: |
+            dist/RMRP-helper-windows-x86_64.exe
+            dist/RMRP-helper-windows-x86_64.exe.sha256
+          if-no-files-found: error
+      - name: Package and verify non-notarized macOS DMG
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: |
+          bash -n packaging/build-dmg.sh
+          bash packaging/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        with:
+          name: rmrp-helper-macos-${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
 
   appimage:
     needs: check
