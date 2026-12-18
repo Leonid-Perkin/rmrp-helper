@@ -5,7 +5,7 @@ mod window_settings;
 use eframe::egui;
 use rmrp_core::{
     CharacterProfile, ProfileField, Sanction,
-    calculator::{Calculator, SelectedArticle},
+    calculator::{CRIMINAL_CODE_URL, Calculator, SelectedArticle},
     organizations::{ORGANIZATIONS, organization, rp_cards},
 };
 use rmrp_data::{Article, Document, SearchResult};
@@ -286,6 +286,7 @@ struct App {
     circumstances: String,
     compact: bool,
     calc_message: Option<String>,
+    calc_confirm_concurrent: bool,
     window_layout: window_settings::WindowLayout,
     details_open: bool,
     pending_window_apply: Option<window_settings::WindowRestore>,
@@ -350,6 +351,7 @@ impl App {
             circumstances: String::new(),
             compact: false,
             calc_message: None,
+            calc_confirm_concurrent: false,
             window_layout: if appearance.window_layout.valid() {
                 appearance.window_layout
             } else {
@@ -421,9 +423,13 @@ impl App {
                             article.doc_short, article.num, article.title
                         ),
                         &article.text,
-                    );
+                    )
+                    .with_document_id(&article.doc_id);
                     self.calc_message = Some(match self.calculator.add(entry) {
-                        Ok(()) => "Статья добавлена в калькулятор.".into(),
+                        Ok(()) => {
+                            self.calc_confirm_concurrent = false;
+                            "Статья добавлена в калькулятор.".into()
+                        }
                         Err(_) => "Статья уже добавлена или не имеет устойчивого ID.".into(),
                     });
                 }
@@ -651,12 +657,29 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.section == Section::Calculator {
                 ui.heading("Калькулятор — ручная проверка");
-                ui.label("Правила сложения и залога не подтверждены: итоговое наказание не рассчитывается.");
+                ui.label("Протокол остаётся черновиком. Залог, административный арест и дополнительные санкции автоматически не рассчитываются.");
                 let counts = self.calculator.review_counts();
                 ui.label(format!(
                     "Статей: {} · Числовая санкция: {} · Требуют разбора: {} · Не подтверждены: {}",
                     self.calculator.articles().len(), counts.numeric, counts.requires_interpretation, counts.unconfirmed
                 ));
+                ui.collapsing("Предварительный расчёт срока по ст. 30.2 УК РФ", |ui| {
+                    ui.hyperlink_to("Источник: законодательство RMRP", CRIMINAL_CODE_URL);
+                    ui.label("Для нескольких преступлений по УК РФ: сумма подтверждённых сроков в годах ограничивается 15 годами. Применимость статьи и иные основания проверяются вручную.");
+                    let estimate = self.calculator.concurrent_detention_estimate();
+                    if let Some(estimate) = estimate {
+                        ui.checkbox(&mut self.calc_confirm_concurrent, "Подтверждаю, что все выбранные статьи применимы к отдельным преступлениям по совокупности.");
+                        if self.calc_confirm_concurrent {
+                            ui.label(format!(
+                                "Сумма: {} лет. С учётом ограничения ст. 30.2: {} лет.",
+                                estimate.sum_years, estimate.capped_years
+                            ));
+                        }
+                    } else {
+                        self.calc_confirm_concurrent = false;
+                        ui.label("Нужно не менее двух статей УК РФ с вручную подтверждёнными сроками в годах; смешанные или неразобранные санкции исключают расчёт.");
+                    }
+                });
                 if let Some(message) = &self.calc_message { ui.label(message); }
                 ui.horizontal(|ui| {
                     ui.label("Имя задержанного");
@@ -698,6 +721,7 @@ impl eframe::App for App {
                             && let Some(item) = self.calculator.get_mut(entry.id())
                         {
                             item.manual_sanction = None;
+                            self.calc_confirm_concurrent = false;
                         }
                         let preview = entry.preview_clause(clause);
                         let matches_source = !clause.trim().is_empty() && entry.source.contains(clause.as_str());
@@ -713,6 +737,7 @@ impl eframe::App for App {
                                 && let Some(item) = self.calculator.get_mut(entry.id())
                             {
                                 item.manual_sanction = Some(Sanction::Unparsed(clause.clone()));
+                                self.calc_confirm_concurrent = false;
                             }
                             for candidate in candidates {
                                 if matches!(candidate, Sanction::Unknown | Sanction::Unparsed(_) | Sanction::Alternatives(_)) {
@@ -722,6 +747,7 @@ impl eframe::App for App {
                                     && let Some(item) = self.calculator.get_mut(entry.id())
                                 {
                                     item.manual_sanction = Some(candidate);
+                                    self.calc_confirm_concurrent = false;
                                 }
                             }
                         }
@@ -736,11 +762,13 @@ impl eframe::App for App {
                             && let Some(item) = self.calculator.get_mut(entry.id())
                         {
                             item.manual_sanction = None;
+                            self.calc_confirm_concurrent = false;
                         }
                         if ui.button("Удалить статью").clicked() { remove = Some(entry.id().to_owned()); }
                     }
                 });
                 if let Some(id) = remove {
+                    self.calc_confirm_concurrent = false;
                     self.calculator.remove(&id);
                     self.calc_clauses.remove(&id);
                 }
