@@ -103,3 +103,55 @@ jobs:
             dist/RMRP-helper-linux-x86_64.AppImage
             dist/RMRP-helper-linux-x86_64.AppImage.sha256
           if-no-files-found: error
+
+  # One-time publication of the explicitly approved first preview.
+  # All packages must belong to this exact main commit.
+  first-preview:
+    needs: [check-linux, check, appimage]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: first-preview-v0.1.0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require preview version
+        run: |
+          grep -Fx 'version = "0.1.0"' Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Verify the four packages and checksums
+        run: |
+          set -euo pipefail
+          for package in \
+            rmrp-helper-linux-x86_64/RMRP-helper-linux-x86_64.AppImage \
+            rmrp-helper-windows-x86_64/RMRP-helper-windows-x86_64.exe \
+            rmrp-helper-macos-macos-15-intel/RMRP-helper-macos-x86_64.dmg \
+            rmrp-helper-macos-macos-15/RMRP-helper-macos-arm64.dmg
+          do
+            test -s "release-artifacts/$package"
+            (cd "release-artifacts/$(dirname "$package")" && sha256sum --check "$(basename "$package").sha256")
+          done
+      - name: Publish v0.1.0 preview once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.1.0 already exists; refusing to replace it."
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.1.0" >/dev/null 2>&1; then
+            echo "Tag v0.1.0 already exists without a release; refusing to reuse it." >&2
+            exit 1
+          fi
+          gh release create v0.1.0 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "RMRP Helper 0.1.0 Preview" --prerelease \
+            --notes "First Rust preview: local reference, search, profiles, RP binder, favorites, reviewed sentence calculation and compact layout. Linux AppImage, portable Windows EXE, and ad-hoc signed non-notarized macOS disk images. Global shortcuts, tray, bail calculation and full GUI platform testing remain limited. Packages are built and self-checked in CI; please report issues." \
+            release-artifacts/rmrp-helper-linux-x86_64/* \
+            release-artifacts/rmrp-helper-windows-x86_64/* \
+            release-artifacts/rmrp-helper-macos-macos-15-intel/* \
+            release-artifacts/rmrp-helper-macos-macos-15/*
