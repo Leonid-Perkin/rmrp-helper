@@ -1,8 +1,10 @@
 mod search_worker;
+mod user_templates;
 
 use eframe::egui;
 use rmrp_core::{
-    CharacterProfile, ProfileField,
+    CharacterProfile, ProfileField, Sanction,
+    calculator::{Calculator, SelectedArticle},
     organizations::{ORGANIZATIONS, organization, rp_cards},
 };
 use rmrp_data::{Article, Document, SearchResult};
@@ -18,6 +20,7 @@ struct Appearance {
     profiles: Vec<UserProfile>,
     active: usize,
     favorites: Vec<Favorite>,
+    templates: Vec<user_templates::UserTemplate>,
 }
 
 impl Default for Appearance {
@@ -28,7 +31,75 @@ impl Default for Appearance {
             profiles: vec![UserProfile::default()],
             active: 0,
             favorites: Vec::new(),
+            templates: Vec::new(),
         }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsArchive {
+    format: String,
+    version: u32,
+    settings: Appearance,
+}
+
+fn read_settings(path: &str) -> Result<Appearance, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Файл больше 4 МиБ.".into());
+    }
+    let archive: SettingsArchive =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if archive.format != "rmrp-helper-settings" || archive.version != 1 {
+        return Err("Неподдерживаемый формат или версия файла.".into());
+    }
+    let settings = archive.settings;
+    if !settings.scale.is_finite()
+        || !(0.75..=2.0).contains(&settings.scale)
+        || settings.profiles.is_empty()
+        || settings.active >= settings.profiles.len()
+    {
+        return Err("Некорректные настройки масштаба или профиля.".into());
+    }
+    Ok(settings)
+}
+
+fn write_settings(path: &str, settings: Appearance) -> Result<(), String> {
+    let archive = SettingsArchive {
+        format: "rmrp-helper-settings".into(),
+        version: 1,
+        settings,
+    };
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer_pretty(&file, &archive).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())
+}
+
+fn sanction_label(sanction: &Sanction) -> String {
+    match sanction {
+        Sanction::Fine { amount, currency } => format!("Штраф: {amount} {currency}"),
+        Sanction::Detention { duration, unit } => format!("Лишение свободы: {duration} {unit}"),
+        Sanction::Alternatives(items) => format!(
+            "Альтернативы: {}",
+            items
+                .iter()
+                .map(sanction_label)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        ),
+        Sanction::Unparsed(_) => "Не распознано — нужна ручная проверка".into(),
+        Sanction::Unknown => "Не определено".into(),
     }
 }
 
@@ -133,6 +204,8 @@ enum Section {
     Favorites,
     Profiles,
     Binder,
+    Settings,
+    Calculator,
 }
 
 struct App {
@@ -142,6 +215,8 @@ struct App {
     documents: Vec<Document>,
     query: String,
     document: Option<String>,
+    category: String,
+    has_punishment: bool,
     results: Vec<SearchResult>,
     selected: Option<Article>,
     error: Option<String>,
@@ -158,6 +233,17 @@ struct App {
     favorite_query: String,
     favorites_path: String,
     favorites_message: Option<String>,
+    templates: Vec<user_templates::UserTemplate>,
+    confirm_delete_template: Option<usize>,
+    settings_path: String,
+    settings_message: Option<String>,
+    pending_settings: Option<Appearance>,
+    templates_path: String,
+    templates_message: Option<String>,
+    calculator: Calculator,
+    calc_clauses: std::collections::HashMap<String, String>,
+    detainee_name: String,
+    calc_message: Option<String>,
 }
 
 impl App {
@@ -181,6 +267,8 @@ impl App {
             documents: Vec::new(),
             query: String::new(),
             document: None,
+            category: String::new(),
+            has_punishment: false,
             results: Vec::new(),
             selected: None,
             error: None,
@@ -203,6 +291,17 @@ impl App {
             favorite_query: String::new(),
             favorites_path: String::new(),
             favorites_message: None,
+            templates: appearance.templates,
+            confirm_delete_template: None,
+            settings_path: String::new(),
+            settings_message: None,
+            pending_settings: None,
+            templates_path: String::new(),
+            templates_message: None,
+            calculator: Calculator::default(),
+            calc_clauses: std::collections::HashMap::new(),
+            detainee_name: String::new(),
+            calc_message: None,
         };
         cc.egui_ctx.set_visuals(if app.light {
             egui::Visuals::light()
@@ -233,27 +332,30 @@ impl App {
                 self.search_generation,
                 self.query.clone(),
                 self.document.clone(),
+                (!self.category.is_empty()).then(|| self.category.clone()),
+                self.has_punishment,
             );
             if !self.searching {
                 self.error = Some("Рабочий поток поиска недоступен.".into());
             }
         }
     }
+
+    fn appearance(&self) -> Appearance {
+        Appearance {
+            light: self.light,
+            scale: self.scale,
+            profiles: self.profiles.clone(),
+            active: self.active,
+            favorites: self.favorites.clone(),
+            templates: self.templates.clone(),
+        }
+    }
 }
 
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(
-            storage,
-            "appearance",
-            &Appearance {
-                light: self.light,
-                scale: self.scale,
-                profiles: self.profiles.clone(),
-                active: self.active,
-                favorites: self.favorites.clone(),
-            },
-        );
+        eframe::set_value(storage, "appearance", &self.appearance());
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -286,6 +388,8 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.section, Section::Favorites, "Избранное");
                 ui.selectable_value(&mut self.section, Section::Profiles, "Профили персонажей");
                 ui.selectable_value(&mut self.section, Section::Binder, "РП-биндер");
+                ui.selectable_value(&mut self.section, Section::Settings, "Настройки");
+                ui.selectable_value(&mut self.section, Section::Calculator, "Калькулятор");
                 if ui.checkbox(&mut self.light, "Светлая тема").changed() {
                     ctx.set_visuals(if self.light {
                         egui::Visuals::light()
@@ -357,6 +461,22 @@ impl eframe::App for App {
                         if let Some(article) = &self.selected {
                             ui.heading(format!("{} — {}", article.num, article.title));
                             ui.label(&article.doc_title);
+                            if ui.button("Добавить в калькулятор").clicked() {
+                                let entry = SelectedArticle::new(
+                                    &article.stable_id,
+                                    format!(
+                                        "{} · {} — {}",
+                                        article.doc_short, article.num, article.title
+                                    ),
+                                    &article.text,
+                                );
+                                self.calc_message = Some(match self.calculator.add(entry) {
+                                    Ok(()) => "Статья добавлена в калькулятор.".into(),
+                                    Err(_) => {
+                                        "Статья уже добавлена или не имеет устойчивого ID.".into()
+                                    }
+                                });
+                            }
                             let bookmarked = self
                                 .favorites
                                 .iter()
@@ -395,6 +515,93 @@ impl eframe::App for App {
                 },
             );
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.section == Section::Calculator {
+                ui.heading("Калькулятор — ручная проверка");
+                ui.label("Правила сложения и залога не подтверждены: итоговое наказание не рассчитывается.");
+                if let Some(message) = &self.calc_message { ui.label(message); }
+                ui.horizontal(|ui| {
+                    ui.label("Имя задержанного");
+                    ui.text_edit_singleline(&mut self.detainee_name);
+                });
+                let mut remove = None;
+                let entries = self.calculator.articles().to_vec();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for entry in entries {
+                        ui.separator();
+                        ui.strong(&entry.article);
+                        ui.collapsing("Исходный текст", |ui| { ui.label(&entry.source); });
+                        ui.label("Скопируйте точную формулировку санкции из текста выше:");
+                        let clause = self.calc_clauses.entry(entry.id().to_owned()).or_default();
+                        if ui.text_edit_multiline(clause).changed()
+                            && let Some(item) = self.calculator.get_mut(entry.id())
+                        {
+                            item.manual_sanction = None;
+                        }
+                        let preview = entry.preview_clause(clause);
+                        let matches_source = !clause.trim().is_empty() && entry.source.contains(clause.as_str());
+                        if !matches_source {
+                            ui.label("Формулировка должна точно совпадать с частью исходного текста.");
+                        } else {
+                            ui.label(format!("Предварительно: {}", sanction_label(&preview.sanction)));
+                            let candidates = match preview.sanction {
+                                Sanction::Alternatives(options) => options,
+                                other => vec![other],
+                            };
+                            for candidate in candidates {
+                                if matches!(candidate, Sanction::Unknown | Sanction::Unparsed(_) | Sanction::Alternatives(_)) {
+                                    continue;
+                                }
+                                if ui.button(format!("Подтвердить вручную: {}", sanction_label(&candidate))).clicked()
+                                    && let Some(item) = self.calculator.get_mut(entry.id())
+                                {
+                                    item.manual_sanction = Some(candidate);
+                                }
+                            }
+                        }
+                        ui.label(format!(
+                            "Выбрано: {}",
+                            entry.manual_sanction.as_ref().map_or_else(
+                                || "не определено".to_owned(), sanction_label
+                            )
+                        ));
+                        if ui.button("Удалить статью").clicked() { remove = Some(entry.id().to_owned()); }
+                    }
+                });
+                if let Some(id) = remove {
+                    self.calculator.remove(&id);
+                    self.calc_clauses.remove(&id);
+                }
+                let detainee = CharacterProfile { name: Some(self.detainee_name.clone()), ..Default::default() };
+                let protocol = self.calculator.protocol(self.profiles[self.active].character(), detainee, None).render();
+                if ui.button("Копировать проект протокола").clicked() { ui.ctx().copy_text(protocol); }
+                return;
+            }
+            if self.section == Section::Settings {
+                ui.heading("Настройки");
+                ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
+                ui.label("Путь к файлу JSON:");
+                ui.text_edit_singleline(&mut self.settings_path);
+                if ui.button("Экспортировать настройки").clicked() {
+                    self.settings_message = Some(match write_settings(&self.settings_path, self.appearance()) {
+                        Ok(()) => "Настройки сохранены в новый файл.".into(),
+                        Err(error) => format!("Ошибка экспорта: {error}"),
+                    });
+                }
+                if ui.button("Проверить файл для импорта").clicked() {
+                    self.pending_settings = None;
+                    match read_settings(&self.settings_path) {
+                        Ok(settings) => {
+                            self.pending_settings = Some(settings);
+                            self.settings_message = None;
+                        }
+                        Err(error) => self.settings_message = Some(format!("Ошибка импорта: {error}")),
+                    }
+                }
+                if let Some(message) = &self.settings_message {
+                    ui.label(message);
+                }
+                return;
+            }
             if self.section == Section::Favorites {
                 ui.heading("Избранное");
                 ui.collapsing("Импорт и экспорт", |ui| {
@@ -567,11 +774,70 @@ impl eframe::App for App {
             }
             if self.section == Section::Binder {
                 ui.heading("РП-биндер");
+                ui.collapsing("Импорт и экспорт своих шаблонов", |ui| {
+                    ui.label("Путь к JSON-файлу; экспорт не перезаписывает существующий файл.");
+                    ui.text_edit_singleline(&mut self.templates_path);
+                    if ui.button("Экспортировать шаблоны").clicked() {
+                        self.templates_message = Some(match user_templates::export(&self.templates_path, &self.templates) {
+                            Ok(()) => "Шаблоны экспортированы.".into(),
+                            Err(error) => format!("Ошибка экспорта: {error}"),
+                        });
+                    }
+                    if ui.button("Добавить шаблоны из файла").clicked() {
+                        self.templates_message = Some(match user_templates::import(&self.templates_path) {
+                            Ok(imported) => {
+                                let count = imported.len();
+                                self.templates.extend(imported);
+                                format!("Добавлено шаблонов: {count}.")
+                            }
+                            Err(error) => format!("Ошибка импорта: {error}"),
+                        });
+                    }
+                    if let Some(message) = &self.templates_message { ui.label(message); }
+                });
                 ui.label("Поиск по названию и описанию");
                 ui.text_edit_singleline(&mut self.binder_query);
-                let profile = &self.profiles[self.active];
-                if let Some(org) = organization(&profile.organization) {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                if ui.button("Добавить свой шаблон").clicked() {
+                    self.templates.push(user_templates::UserTemplate::default());
+                }
+                let profile = self.profiles[self.active].character();
+                let organization_id = self.profiles[self.active].organization.clone();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label("Поля: {имя}, {организация}, {должность}, {звание}, {жетон}, {статик}");
+                    let mut duplicate = None;
+                    let query = self.binder_query.to_lowercase().replace('ё', "е");
+                    for (index, template) in self.templates.iter_mut().enumerate() {
+                        if !query.is_empty()
+                            && !format!("{} {}", template.title, template.category)
+                                .to_lowercase().replace('ё', "е").contains(&query)
+                        {
+                            continue;
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("Название");
+                            ui.text_edit_singleline(&mut template.title);
+                            ui.checkbox(&mut template.favorite, "Избранное");
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Категория");
+                            ui.text_edit_singleline(&mut template.category);
+                        });
+                        ui.text_edit_multiline(&mut template.text);
+                        match user_templates::render(&template.text, &profile) {
+                            Ok(rendered) => {
+                                ui.label(&rendered);
+                                if ui.button("Копировать отыгровку").clicked() {
+                                    ui.ctx().copy_text(rendered);
+                                }
+                            }
+                            Err(error) => { ui.label(error); }
+                        }
+                        if ui.button("Дублировать").clicked() { duplicate = Some(template.clone()); }
+                        if ui.button("Удалить шаблон").clicked() { self.confirm_delete_template = Some(index); }
+                    }
+                    if let Some(template) = duplicate { self.templates.push(template); }
+                    if let Some(org) = organization(&organization_id) {
                         let query = self.binder_query.to_lowercase().replace('ё', "е");
                         for card in rp_cards(org) {
                             if !query.is_empty()
@@ -585,7 +851,7 @@ impl eframe::App for App {
                             ui.separator();
                             ui.strong(card.title);
                             ui.label(card.description);
-                            match card.render(&profile.character()) {
+                            match card.render(&profile) {
                                 Ok(text) => {
                                     ui.label(&text);
                                     if ui.button("Копировать").clicked() {
@@ -609,14 +875,21 @@ impl eframe::App for App {
                                 }
                             }
                         }
-                    });
-                } else {
-                    ui.label("Сначала выберите организацию в профиле.");
-                }
+                    } else {
+                        ui.label("Для встроенных отыгровок выберите организацию в профиле.");
+                    }
+                });
                 return;
             }
             ui.heading("Законодательство");
             changed |= ui.text_edit_singleline(&mut self.query).changed();
+            ui.horizontal(|ui| {
+                ui.label("Категория");
+                changed |= ui.selectable_value(&mut self.category, String::new(), "Все").changed();
+                changed |= ui.selectable_value(&mut self.category, "RP".into(), "RP").changed();
+                changed |= ui.selectable_value(&mut self.category, "OOC".into(), "OOC").changed();
+                changed |= ui.checkbox(&mut self.has_punishment, "Поле санкции заполнено").changed();
+            });
             if self.searching || self.search_due.is_some() {
                 ui.label("Поиск…");
             }
@@ -644,6 +917,45 @@ impl eframe::App for App {
                 }
             });
         });
+        if self.pending_settings.is_some() {
+            egui::Window::new("Заменить текущие настройки?")
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label("Текущие профили, избранное и шаблоны будут заменены. Сначала сохраните резервную копию.");
+                    if ui.button("Отмена").clicked() {
+                        self.pending_settings = None;
+                    }
+                    if ui.button("Заменить").clicked()
+                        && let Some(settings) = self.pending_settings.take()
+                    {
+                            self.light = settings.light;
+                            self.scale = settings.scale;
+                            self.profiles = settings.profiles;
+                            self.active = settings.active;
+                            self.favorites = settings.favorites;
+                            self.templates = settings.templates;
+                            ctx.set_visuals(if self.light { egui::Visuals::light() } else { egui::Visuals::dark() });
+                            ctx.set_zoom_factor(self.scale);
+                            self.settings_message = Some("Настройки импортированы.".into());
+                    }
+                });
+        }
+        if let Some(index) = self.confirm_delete_template {
+            egui::Window::new("Удалить шаблон?")
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label("Пользовательская отыгровка будет удалена.");
+                    if ui.button("Отмена").clicked() {
+                        self.confirm_delete_template = None;
+                    }
+                    if ui.button("Удалить").clicked() {
+                        if index < self.templates.len() {
+                            self.templates.remove(index);
+                        }
+                        self.confirm_delete_template = None;
+                    }
+                });
+        }
         if let Some(index) = self.confirm_delete_profile {
             egui::Window::new("Удалить персонажа?")
                 .collapsible(false)
@@ -682,7 +994,37 @@ impl eframe::App for App {
     }
 }
 
+struct LaunchError(String);
+
+impl eframe::App for LaunchError {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Приложение не запущено");
+            ui.label(&self.0);
+            ui.label("Если приложение уже работает, вернитесь к его окну.");
+        });
+    }
+}
+
+fn acquire_instance() -> Result<rmrp_platform::SingleInstance, String> {
+    let path = rmrp_data::default_database_path().map_err(|error| error.to_string())?;
+    let dir = path.parent().ok_or("Каталог данных недоступен.")?;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    rmrp_platform::SingleInstance::try_acquire(dir.join("instance.lock"))
+        .map_err(|error| error.to_string())
+}
+
 fn main() -> eframe::Result {
+    let _guard = match acquire_instance() {
+        Ok(guard) => guard,
+        Err(error) => {
+            return eframe::run_native(
+                "RMRP-helper — ошибка запуска",
+                eframe::NativeOptions::default(),
+                Box::new(move |_| Ok(Box::new(LaunchError(error)))),
+            );
+        }
+    };
     eframe::run_native(
         "RMRP-helper 2.0 — разработка",
         eframe::NativeOptions::default(),
@@ -773,6 +1115,36 @@ mod tests {
         std::fs::write(&path, "[{\"stable_id\":\"\"}]").unwrap();
         assert!(import_favorites(name, &mut existing).is_err());
         assert_eq!(existing.len(), 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn settings_archive_round_trip_and_refuses_overwrite() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "rmrp-settings-{}-{unique}.json",
+            std::process::id()
+        ));
+        let name = path.to_str().unwrap();
+        let settings = Appearance {
+            light: true,
+            templates: vec![user_templates::UserTemplate {
+                title: "Тест".into(),
+                text: "/me {имя}".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_settings(name, settings).unwrap();
+        assert!(write_settings(name, Appearance::default()).is_err());
+        let restored = read_settings(name).unwrap();
+        assert!(restored.light);
+        assert_eq!(restored.templates[0].text, "/me {имя}");
+        std::fs::write(&path, "{}").unwrap();
+        assert!(read_settings(name).is_err());
         std::fs::remove_file(path).unwrap();
     }
 }
