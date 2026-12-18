@@ -52,6 +52,14 @@ pub struct Calculator {
     articles: Vec<SelectedArticle>,
 }
 
+/// Review status, not a combined punishment or a bail calculation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewCounts {
+    pub numeric: usize,
+    pub requires_interpretation: usize,
+    pub unconfirmed: usize,
+}
+
 impl Calculator {
     pub fn articles(&self) -> &[SelectedArticle] {
         &self.articles
@@ -75,6 +83,24 @@ impl Calculator {
     pub fn remove(&mut self, id: &str) -> Option<SelectedArticle> {
         let index = self.articles.iter().position(|item| item.id == id)?;
         Some(self.articles.remove(index))
+    }
+
+    /// Count selections by review state without applying any legal rules.
+    /// A human-confirmed literal clause still requires interpretation.
+    pub fn review_counts(&self) -> ReviewCounts {
+        let mut counts = ReviewCounts::default();
+        for article in &self.articles {
+            match &article.manual_sanction {
+                Some(Sanction::Fine { .. } | Sanction::Detention { .. }) => {
+                    counts.numeric += 1;
+                }
+                Some(Sanction::Unparsed(_) | Sanction::Alternatives(_)) => {
+                    counts.requires_interpretation += 1;
+                }
+                Some(Sanction::Unknown) | None => counts.unconfirmed += 1,
+            }
+        }
+        counts
     }
 
     /// Build a draft with only manually supplied sanctions; previews never become
@@ -104,6 +130,33 @@ impl Calculator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_counts_do_not_treat_literal_clauses_as_numeric() {
+        let mut c = Calculator::default();
+        assert_eq!(c.review_counts(), ReviewCounts::default());
+        for id in ["numeric", "literal", "unknown", "none", "alternatives"] {
+            c.add(SelectedArticle::new(id, id, "источник")).unwrap();
+        }
+        c.get_mut("numeric").unwrap().manual_sanction = Some(Sanction::Fine {
+            amount: 25,
+            currency: "рублей".into(),
+        });
+        c.get_mut("literal").unwrap().manual_sanction =
+            Some(Sanction::Unparsed("от двух до пяти лет".into()));
+        c.get_mut("unknown").unwrap().manual_sanction = Some(Sanction::Unknown);
+        c.get_mut("alternatives").unwrap().manual_sanction = Some(Sanction::Alternatives(vec![]));
+        assert_eq!(
+            c.review_counts(),
+            ReviewCounts {
+                numeric: 1,
+                requires_interpretation: 2,
+                unconfirmed: 2,
+            }
+        );
+        c.remove("literal");
+        assert_eq!(c.review_counts().requires_interpretation, 1);
+    }
 
     #[test]
     fn selection_is_keyed_by_id_and_preserves_order() {
