@@ -534,7 +534,11 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.window_requests.as_ref().is_some_and(WindowRequests::take) {
+        if self
+            .window_requests
+            .as_ref()
+            .is_some_and(WindowRequests::take)
+        {
             // The compositor owns focus and minimization, especially on Wayland.
             // If visibility is unknown, prefer requesting restore over hiding.
             let minimized = ctx.input(|input| input.viewport().minimized);
