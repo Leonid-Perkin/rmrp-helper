@@ -1,7 +1,7 @@
 //! Ограниченные интеграции с операционной системой.
 //!
-//! Блокировка единственного экземпляра не активирует окно уже запущенного
-//! процесса и не предоставляет трей или глобальные горячие клавиши.
+//! Блокировка экземпляра и простая кооперативная доставка запроса окна.
+//! Системный трей и нативная регистрация глобальных клавиш не реализованы.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -79,12 +79,31 @@ impl Drop for SingleInstance {
     }
 }
 
+/// A coalescing, payload-free request in the application's private data directory.
+/// No executable instructions, network listener, or external file contents are read.
+pub fn request_window_toggle(path: &Path) -> io::Result<()> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Consume one pending request. Never read or follow the request file.
+pub fn consume_window_toggle(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Глобальная горячая клавиша пока недоступна на всех платформах.
 pub fn hotkey_status() -> &'static str {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        "Глобальная клавиша пока не реализована. В GNOME можно настроить сочетание для запуска приложения."
+        "В GNOME можно назначить сочетание на запуск приложения с --toggle-window; оконная среда решает, разрешено ли восстановление фокуса."
     } else {
-        "Глобальная горячая клавиша пока не реализована."
+        "Нативная глобальная клавиша не реализована; доступен внешний вызов --toggle-window."
     }
 }
 
@@ -106,6 +125,18 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn window_requests_coalesce_and_can_be_consumed() {
+        let path = test_path();
+        assert!(!consume_window_toggle(&path).unwrap());
+        request_window_toggle(&path).unwrap();
+        request_window_toggle(&path).unwrap();
+        assert!(consume_window_toggle(&path).unwrap());
+        assert!(!consume_window_toggle(&path).unwrap());
+        request_window_toggle(&path).unwrap();
+        assert!(consume_window_toggle(&path).unwrap());
     }
 
     #[test]
