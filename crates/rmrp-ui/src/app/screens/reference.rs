@@ -34,6 +34,7 @@ impl App {
                 }
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
+                        .id(egui::Id::new("reference_query"))
                         .hint_text("Статья или документ")
                         .desired_width(f32::INFINITY),
                 );
