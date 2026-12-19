@@ -84,18 +84,32 @@ Invoke-Wizard $setup "/DIR=`"$dir`""
 Assert-Installation '0.4.0' $false
 Assert-Data
 # Try a native window only after preservation checks, with disposable fixtures.
-$app = Start-Process -FilePath $exe -PassThru
+$stderr = Join-Path $work 'window-error.log'
+$app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $stderr -RedirectStandardOutput (Join-Path $work 'window-output.log')
+$detected = $false
 for ($i=0; $i -lt 30 -and !$app.HasExited; $i++) {
     Start-Sleep -Milliseconds 500
     $app.Refresh()
     if ($app.MainWindowTitle -like 'RMRP-helper 0.4.0*') {
+        $detected = $true
         Write-Host "Native window detected: $($app.MainWindowTitle)"
         break
     }
 }
 if (!$app.HasExited) {
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000)) { throw 'Window did not close normally' }
-} else { Write-Warning "No interactive desktop or GL context, exit $($app.ExitCode)" }
+    if (!$detected -or $app.ExitCode -ne 0) { throw 'No verified main window or abnormal exit' }
+} else {
+    $app.WaitForExit()
+    $diagnostic = Get-Content -LiteralPath $stderr -Raw
+    Write-Host "Window startup exited $($app.ExitCode): $diagnostic"
+    # Do not silently classify a crash, invalid installation or panic as a headless runner.
+    if (!$diagnostic -or $diagnostic -match 'panicked at' -or
+        $diagnostic -notmatch 'NoGlutinConfigs|NoAvailablePixelFormat|WglBadPixelFormat|OpenGL version|failed to find a suitable GL config') {
+        throw 'Unexpected GUI startup failure'
+    }
+    Write-Warning 'No suitable OpenGL configuration on runner. Interactive GUI unverified.'
+}
 $before = (Get-FileHash $db,$ron).Hash -join ','
 Remove-TestInstallation
 Assert-Data
