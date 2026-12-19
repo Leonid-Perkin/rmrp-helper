@@ -30,6 +30,10 @@ impl SearchWorker {
             } else {
                 Err("База данных недоступна.".to_owned())
             };
+            let index = db
+                .as_ref()
+                .ok()
+                .and_then(|db| rmrp_data::SearchIndex::load(db).ok());
             while let Ok(mut request) = incoming.recv() {
                 // Discard requests superseded before the worker became available.
                 while let Ok(newer) = incoming.try_recv() {
@@ -47,18 +51,20 @@ impl SearchWorker {
                         },
                     )
                     .map_err(|error| error.to_string()),
-                    Ok(db) => rmrp_data::search_extended(
-                        db,
-                        &request.query,
-                        &rmrp_data::SearchOptions {
+                    Ok(db) => {
+                        let options = rmrp_data::SearchOptions {
                             doc_id: request.document.as_deref(),
                             category: request.category.as_deref(),
                             has_punishment: request.has_punishment.then_some(true),
                             limit: 500,
                             ..Default::default()
-                        },
-                    )
-                    .map_err(|error| error.to_string()),
+                        };
+                        match &index {
+                            Some(index) => index.search(&request.query, &options),
+                            None => rmrp_data::search_extended(db, &request.query, &options),
+                        }
+                        .map_err(|error| error.to_string())
+                    }
                     Err(error) => Err(error.clone()),
                 };
                 if outgoing
