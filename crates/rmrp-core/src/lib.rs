@@ -43,7 +43,7 @@ impl CharacterProfile {
 }
 
 /// A duration or fine is only represented when supplied, with an explicit unit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sanction {
     Fine {
         amount: u64,

@@ -85,6 +85,15 @@ impl Desktop {
             }
         }
     }
+    pub fn reconnect(&mut self) {
+        if self.key.is_some() {
+            self.configure(self.shortcut);
+        }
+        if !self.tray.as_ref().is_some_and(backend::available) {
+            self.tray.take();
+            self.tray = backend::tray(self.sink.clone());
+        }
+    }
     pub fn global_f10(&self) -> bool {
         self.key.is_some() && self.shortcut == Shortcut::F10
     }
@@ -123,6 +132,11 @@ impl Desktop {
             ui.label("Трей зарегистрирован. Отображение зависит от системы.");
         } else {
             ui.label("Трей недоступен. Используйте панель задач или --toggle-window.");
+        }
+        if ui.button("Обновить клавишу и трей").clicked() {
+            self.tray.take();
+            self.configure(self.shortcut);
+            self.tray = backend::tray(self.sink.clone());
         }
         if ui.button("Свернуть окно").clicked() {
             self.sink.send(Action::Hide);

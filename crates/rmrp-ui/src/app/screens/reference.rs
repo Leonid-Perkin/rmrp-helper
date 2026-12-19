@@ -240,6 +240,7 @@ impl App {
                 .with_document_id(&a.doc_id);
                 let message = match self.calculator.add(entry) {
                     Ok(()) => {
+                        self.catalog.tariff_confirmed = false;
                         self.summary = false;
                         self.calc_confirm_concurrent = false;
                         "Статья добавлена в калькулятор"
@@ -262,6 +263,9 @@ impl App {
                     .find(|e| e.id() == a.stable_id && !self.catalog.stale.contains(e.id()))
                     .and_then(|e| e.manual_sanction.as_ref());
                 ui.label(review_label(&a.punishment, manual));
+                if let Some(warning) = catalog::source_warning(&a.stable_id) {
+                    ui.label(warning);
+                }
                 ui.separator();
                 ui.label(&a.text);
                 if let Some(doc) = self.documents.iter().find(|d| d.id == a.doc_id) {

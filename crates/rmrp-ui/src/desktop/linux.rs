@@ -175,6 +175,8 @@ mod tests {
         let mut first = Desktop::new(&ctx, Shortcut::F10);
         assert!(first.global_f10());
         assert!(first.tray.is_none());
+        first.reconnect();
+        assert!(first.global_f10());
         let mut second = Desktop::new(&ctx, Shortcut::F10);
         assert!(second.error.is_some() && !second.global_f10());
         first.configure(Shortcut::F9);

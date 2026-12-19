@@ -2,6 +2,8 @@ use super::*;
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Appearance {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) reviews: Vec<catalog::Review>,
     pub(super) shortcut: crate::desktop::Shortcut,
     pub(super) dense: bool,
     pub(super) system_theme: bool,
@@ -17,6 +19,7 @@ pub(super) struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            reviews: vec![],
             shortcut: Default::default(),
             dense: false,
             system_theme: false,
@@ -48,7 +51,7 @@ pub(super) fn validate_settings(settings: &Appearance) -> Result<(), String> {
     {
         return Err("Некорректные настройки масштаба, окна или профиля.".into());
     }
-    Ok(())
+    catalog::validate(&settings.reviews)
 }
 
 pub(super) fn read_settings(path: &str) -> Result<Appearance, String> {
@@ -64,7 +67,10 @@ pub(super) fn read_settings(path: &str) -> Result<Appearance, String> {
     }
     let archive: SettingsArchive =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if archive.format != "rmrp-helper-settings" || archive.version != 1 {
+    if archive.format != "rmrp-helper-settings"
+        || !matches!(archive.version, 1 | 2)
+        || (archive.version == 1 && !archive.settings.reviews.is_empty())
+    {
         return Err("Неподдерживаемый формат или версия файла.".into());
     }
     let settings = archive.settings;
@@ -77,7 +83,7 @@ pub(super) fn write_settings(path: &str, settings: Appearance) -> Result<(), Str
     validate_settings(&settings)?;
     let archive = SettingsArchive {
         format: "rmrp-helper-settings".into(),
-        version: 1,
+        version: if settings.reviews.is_empty() { 1 } else { 2 },
         settings,
     };
     let bytes = serde_json::to_vec_pretty(&archive).map_err(|error| error.to_string())?;

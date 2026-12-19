@@ -4,6 +4,7 @@ mod dialogs;
 mod layout;
 mod screens;
 mod state;
+mod updates;
 use crate::{search_worker, theme, user_templates, window_settings};
 use eframe::egui;
 use rmrp_core::{
@@ -41,6 +42,7 @@ impl Section {
 }
 
 struct WindowRequests {
+    wake: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pending: std::sync::Arc<std::sync::atomic::AtomicU8>,
     stop: std::sync::mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -52,14 +54,26 @@ impl WindowRequests {
         use std::sync::mpsc::{self, RecvTimeoutError};
         let pending = std::sync::Arc::new(AtomicU8::new(0));
         let producer = pending.clone();
+        let wake = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wake_signal = wake.clone();
         let (stop, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("window-request".into())
             .spawn(move || {
+                let mut last = std::time::SystemTime::now();
                 let show = path.with_file_name("window-show.request");
                 while let Err(RecvTimeoutError::Timeout) =
                     receiver.recv_timeout(Duration::from_millis(300))
                 {
+                    let now = std::time::SystemTime::now();
+                    if now
+                        .duration_since(last)
+                        .is_ok_and(|gap| gap > Duration::from_secs(10))
+                    {
+                        wake_signal.store(true, Ordering::Release);
+                        ctx.request_repaint();
+                    }
+                    last = now;
                     for (request, code) in [(&path, 1), (&show, 2)] {
                         match rmrp_platform::consume_window_toggle(request) {
                             Ok(true) => {
@@ -77,6 +91,7 @@ impl WindowRequests {
             })?;
         Ok(Self {
             pending,
+            wake,
             stop,
             thread: Some(thread),
         })
@@ -101,6 +116,7 @@ impl Drop for WindowRequests {
 }
 
 pub(super) struct App {
+    updates: updates::Updates,
     desktop: crate::desktop::Desktop,
     window_requests: Option<WindowRequests>,
     dense: bool,
@@ -168,6 +184,7 @@ impl App {
             .map_err(|error| eprintln!("Window shortcuts unavailable: {error}"))
             .ok();
         let mut app = Self {
+            updates: Default::default(),
             desktop: crate::desktop::Desktop::new(&cc.egui_ctx, appearance.shortcut),
             window_requests,
             dense: appearance.dense,
@@ -282,6 +299,7 @@ impl App {
 
     fn appearance(&self) -> Appearance {
         Appearance {
+            reviews: vec![],
             shortcut: self.desktop.shortcut,
             dense: self.dense,
             system_theme: self.system_theme,
@@ -302,6 +320,13 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self
+            .window_requests
+            .as_ref()
+            .is_some_and(|w| w.wake.swap(false, std::sync::atomic::Ordering::AcqRel))
+        {
+            self.desktop.reconnect();
+        }
         self.desktop.dispatch(
             ctx,
             self.window_requests.as_ref().and_then(WindowRequests::take),

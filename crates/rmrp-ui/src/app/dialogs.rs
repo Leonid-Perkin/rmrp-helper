@@ -1,6 +1,9 @@
 use super::*;
 impl App {
     fn restore_settings(&mut self, ctx: &egui::Context, settings: Appearance) {
+        let total = settings.reviews.len();
+        let count = self.merge_reviews(settings.reviews);
+        self.check_reviews();
         self.desktop.configure(settings.shortcut);
         self.dense = settings.dense;
         self.system_theme = settings.system_theme;
@@ -17,7 +20,9 @@ impl App {
             != window_settings::WindowLayout::default())
         .then(|| window_settings::WindowRestore::new(settings.window_layout));
         ctx.request_repaint();
-        self.settings_message = Some("Настройки импортированы.".into());
+        self.settings_message = Some(format!(
+            "Настройки импортированы. Решений добавлено {count} из {total}. Совпадающие ID сохранены без замены."
+        ));
     }
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
