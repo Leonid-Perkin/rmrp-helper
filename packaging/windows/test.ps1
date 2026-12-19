@@ -105,7 +105,8 @@ if (!$app.HasExited) {
     Write-Host "Window startup exited $($app.ExitCode): $diagnostic"
     # Do not silently classify a crash, invalid installation or panic as a headless runner.
     if (!$diagnostic -or $diagnostic -match 'panicked at' -or
-        $diagnostic -notmatch 'NoGlutinConfigs|NoAvailablePixelFormat|WglBadPixelFormat|OpenGL version|failed to find a suitable GL config') {
+        $app.ExitCode -ne 1 -or
+        $diagnostic.Trim() -notmatch '^Error: (OpenGL\(PainterError\("egui_glow requires opengl 2\.0\+\. *"\)\)|NoGlutinConfigs\(.*\))$') {
         throw 'Unexpected GUI startup failure'
     }
     Write-Warning 'No suitable OpenGL configuration on runner. Interactive GUI unverified.'
