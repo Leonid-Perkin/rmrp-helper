@@ -98,15 +98,6 @@ pub fn consume_window_toggle(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Глобальная горячая клавиша пока недоступна на всех платформах.
-pub fn hotkey_status() -> &'static str {
-    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        "В GNOME можно назначить сочетание на запуск приложения с --toggle-window; оконная среда решает, разрешено ли восстановление фокуса."
-    } else {
-        "Нативная глобальная клавиша не реализована; доступен внешний вызов --toggle-window."
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

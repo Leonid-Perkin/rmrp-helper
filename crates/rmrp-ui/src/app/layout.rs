@@ -172,11 +172,11 @@ impl App {
                     }
                     if ui
                         .button(if width < 600. {
-                            "F10"
+                            "Вид"
                         } else if self.compact {
-                            "Обычный · F10"
+                            "Обычный · Shift+F10"
                         } else {
-                            "Компакт · F10"
+                            "Компакт · Shift+F10"
                         })
                         .on_hover_text("Переключить компактный вид в активном окне")
                         .clicked()

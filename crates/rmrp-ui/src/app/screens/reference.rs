@@ -259,13 +259,17 @@ impl App {
                     .calculator
                     .articles()
                     .iter()
-                    .find(|e| e.id() == a.stable_id)
+                    .find(|e| e.id() == a.stable_id && !self.catalog.stale.contains(e.id()))
                     .and_then(|e| e.manual_sanction.as_ref());
                 ui.label(review_label(&a.punishment, manual));
                 ui.separator();
                 ui.label(&a.text);
                 if let Some(doc) = self.documents.iter().find(|d| d.id == a.doc_id) {
                     ui.hyperlink_to("Оригинальная публикация", &doc.url);
+                    ui.label(format!("ID · {}", a.stable_id));
+                    if let Some(db) = &self.db {
+                        ui.label(format!("SHA-256 · {}", self.catalog.version(db)));
+                    }
                 }
             });
     }

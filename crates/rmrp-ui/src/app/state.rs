@@ -2,6 +2,7 @@ use super::*;
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Appearance {
+    pub(super) shortcut: crate::desktop::Shortcut,
     pub(super) dense: bool,
     pub(super) system_theme: bool,
     pub(super) light: bool,
@@ -16,6 +17,7 @@ pub(super) struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            shortcut: Default::default(),
             dense: false,
             system_theme: false,
             light: false,

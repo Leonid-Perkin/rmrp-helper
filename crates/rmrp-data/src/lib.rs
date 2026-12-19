@@ -3,6 +3,7 @@
 //! Use [`Dataset::embedded`] to parse the bundled JSON, then [`import`] to
 //! replace the contents of a SQLite connection atomically. [`search`] performs
 //! case-insensitive Unicode substring matching in article text, number or title.
+pub mod catalog;
 mod identity;
 mod storage;
 

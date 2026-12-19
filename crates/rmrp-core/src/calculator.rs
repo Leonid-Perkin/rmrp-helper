@@ -16,6 +16,9 @@ pub struct SelectedArticle {
 }
 
 impl SelectedArticle {
+    pub fn document_id(&self) -> &str {
+        self.document_id.as_deref().unwrap_or_default()
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
