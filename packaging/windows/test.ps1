@@ -21,7 +21,7 @@ function Invoke-Wizard([string]$File, [string]$Options) {
 function Assert-Installation([string]$Version, [bool]$Shortcut) {
     $info = Get-ItemProperty -LiteralPath $key
     if ($info.DisplayVersion -ne $Version -or $info.Publisher -ne 'Леонид Перкин' -or
-        $info.InstallLocation.TrimEnd('\') -ne $dir -or !(Test-Path $info.DisplayIcon.Trim('"'))) {
+        $info.InstallLocation.TrimEnd('\') -ne $dir -or !(Test-Path ($info.DisplayIcon.Split(',')[0].Trim('"')))) {
         throw 'Invalid installed programs metadata'
     }
     if ((Test-Path $desktop) -ne $Shortcut) { throw 'Unexpected desktop shortcut state' }
@@ -57,7 +57,7 @@ $db = Join-Path $data 'rmrp.sqlite3'
 $ron = Join-Path $state 'app.ron'
 python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE fixture(id INTEGER)'); c.commit()" $db
 if ($LASTEXITCODE) { throw 'Fixture creation failed' }
-'{"appearance":"(profiles:[(name:\"Тест\")],favorites:[],templates:[])"}' | Set-Content -Encoding utf8 $ron
+'{"appearance":"(profiles:[(name:\"Тест\")],favorites:[(stable_id:\"a74b8475-c303-5907-a936-f387ef4982d3\")],templates:[(title:\"Пример\",text:\"RP\")])"}' | Set-Content -Encoding utf8 $ron
 $before = (Get-FileHash $db,$ron).Hash -join ','
 function Assert-Data {
     if (((Get-FileHash $db,$ron).Hash -join ',') -ne $before) { throw 'User data changed' }

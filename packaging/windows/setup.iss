@@ -1,4 +1,7 @@
-﻿#ifndef Version
+﻿#if Ver < EncodeVer(6, 0, 0) || Ver >= EncodeVer(7, 0, 0)
+  #error Inno Setup 6 is required
+#endif
+#ifndef Version
   #error Version is required
 #endif
 [Setup]

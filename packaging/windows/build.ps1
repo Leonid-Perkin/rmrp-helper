@@ -6,7 +6,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 $tool = Get-Item $compiler
-if ($tool.VersionInfo.FileMajorPart -ne 6) { throw 'Expected Inno Setup 6' }
 Write-Host "ISCC $($tool.VersionInfo.FileVersion) SHA256 $((Get-FileHash $compiler).Hash)"
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
 $exe = (Resolve-Path $Binary).Path
