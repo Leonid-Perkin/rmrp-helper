@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       preview_sha:
-        description: "Publish v0.3.0 Preview only for this verified main SHA (empty = build only)"
+        description: "Publish v0.4.0 Preview only for this verified main SHA (empty = build only)"
         type: string
         required: false
 
@@ -86,6 +86,13 @@ jobs:
           $hash = (Get-FileHash RMRP-helper-windows-x86_64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  RMRP-helper-windows-x86_64.exe" | Set-Content -Encoding ascii RMRP-helper-windows-x86_64.exe.sha256
           Pop-Location
+      - name: Build Russian per-user Inno Setup and test install, upgrade, reinstall and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          ./packaging/windows/build.ps1
+          ./packaging/windows/test.ps1
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
@@ -93,6 +100,8 @@ jobs:
           path: |
             dist/RMRP-helper-windows-x86_64.exe
             dist/RMRP-helper-windows-x86_64.exe.sha256
+            dist/RMRP-helper-windows-x86_64-Setup.exe
+            dist/RMRP-helper-windows-x86_64-Setup.exe.sha256
           if-no-files-found: error
       - name: Package and verify non-notarized macOS DMG
         if: runner.os == 'macOS'
@@ -119,7 +128,7 @@ jobs:
       actions: read
       pull-requests: read
     concurrency:
-      group: graphite-preview-v0.3.0
+      group: graphite-preview-v0.4.0
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -129,7 +138,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          grep -Fx 'version = "0.3.0"' Cargo.toml
+          grep -Fx 'version = "0.4.0"' Cargo.toml
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           repo="repos/$GITHUB_REPOSITORY"
           head=$(gh api "$repo/commits/$GITHUB_SHA/pulls" | jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
@@ -141,7 +150,7 @@ jobs:
           check_run push "$head" develop
           check_run pull_request "$head" develop
           check_run push "$GITHUB_SHA" main
-          if git ls-remote --exit-code origin refs/tags/v0.3.0; then
+          if git ls-remote --exit-code origin refs/tags/v0.4.0; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
             test "$?" -eq 2
@@ -151,12 +160,13 @@ jobs:
         if: steps.preview.outputs.publish == 'true'
         with:
           path: release-artifacts
-      - name: Verify the four packages and checksums
+      - name: Verify the five packages and checksums
         if: steps.preview.outputs.publish == 'true'
         run: |
           set -euo pipefail
           for package in \
             rmrp-helper-linux-x86_64/RMRP-helper-linux-x86_64.AppImage \
+            rmrp-helper-windows-x86_64/RMRP-helper-windows-x86_64-Setup.exe \
             rmrp-helper-windows-x86_64/RMRP-helper-windows-x86_64.exe \
             rmrp-helper-macos-macos-15-intel/RMRP-helper-macos-x86_64.dmg \
             rmrp-helper-macos-macos-15/RMRP-helper-macos-arm64.dmg
@@ -164,7 +174,7 @@ jobs:
             test -s "release-artifacts/$package"
             (cd "release-artifacts/$(dirname "$package")" && sha256sum --check "$(basename "$package").sha256")
           done
-      - name: Publish v0.3.0 preview once
+      - name: Publish v0.4.0 preview once
         if: steps.preview.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,9 +183,9 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           # Atomic create only. An existing tag (including a racing publisher) fails closed.
-          gh api --method POST "$repo/git/refs" -f ref=refs/tags/v0.3.0 -f sha="$GITHUB_SHA"
-          gh release create v0.3.0 --verify-tag --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "RMRP Helper 0.3.0 Preview" --prerelease \
+          gh api --method POST "$repo/git/refs" -f ref=refs/tags/v0.4.0 -f sha="$GITHUB_SHA"
+          gh release create v0.4.0 --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "RMRP Helper 0.4.0 Preview" --prerelease \
             --notes "Graphite. Configurable global shortcut, tray where available, offline catalog preview and rollback, local reviews and protocol drafts. X11 tested. On Wayland bind --toggle-window through the desktop. Only headless Weston startup tested. Windows and macOS GUI unverified. macOS ad-hoc signed without notarization. Windows unsigned. Verify sources and sanctions manually. No automatic bail." \
             release-artifacts/rmrp-helper-linux-x86_64/* \
             release-artifacts/rmrp-helper-windows-x86_64/* \
