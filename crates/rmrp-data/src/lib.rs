@@ -578,24 +578,84 @@ pub fn search_extended(
             &doc.short,
         ]
         .map(|s| folded(s));
-        let direct = fields.iter().any(|f| f.contains(&q));
-        let alternative = alternatives
-            .iter()
-            .any(|term| fields.iter().any(|f| f.contains(term)));
-        if direct || alternative {
-            let rank = if fields[1] == q {
-                0
-            } else if direct {
-                1
-            } else {
-                2
-            };
-            if matches[rank].len() < limit {
-                matches[rank].push(result);
-            }
+        if let Some(rank) =
+            match_rank(&fields, &q, &alternatives).filter(|&rank| matches[rank].len() < limit)
+        {
+            matches[rank].push(result);
         }
     }
     Ok(matches.into_iter().flatten().take(limit).collect())
+}
+
+fn match_rank(fields: &[String; 5], q: &str, alternatives: &[String]) -> Option<usize> {
+    if fields[1] == q {
+        Some(0)
+    } else if fields.iter().any(|f| f.contains(q)) {
+        Some(1)
+    } else if alternatives
+        .iter()
+        .any(|term| fields.iter().any(|f| f.contains(term)))
+    {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Read-only snapshot for one GUI search worker. Rebuild when the dataset changes.
+/// Substring matches, number priority and synonyms intentionally mirror search_extended.
+pub struct SearchIndex(Vec<(SearchResult, [String; 5])>);
+
+impl SearchIndex {
+    pub fn load(conn: &Connection) -> Result<Self> {
+        let mut stmt = conn.prepare(
+            "SELECT a.source_index, a.data, i.stable_id, d.data FROM rmrp_articles a
+            JOIN rmrp_documents d ON d.id=a.doc_id
+            LEFT JOIN rmrp_article_ids i ON i.doc_id=a.doc_id AND i.source_index=a.source_index
+            ORDER BY a.source_index",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            let item = read_result(row)?;
+            let doc: Document = serde_json::from_str(&row.get::<_, String>(3)?)?;
+            let a = &item.article;
+            let fields = [&a.text, &a.num, &a.title, &doc.title, &doc.short].map(|s| folded(s));
+            entries.push((item, fields));
+        }
+        Ok(Self(entries))
+    }
+
+    pub fn search(&self, query: &str, options: &SearchOptions<'_>) -> Result<Vec<SearchResult>> {
+        if query.len() > 4096 {
+            return Err(Error::InvalidData("search query is too long".into()));
+        }
+        let q = folded(query.trim());
+        let limit = options.limit.min(1000);
+        if limit == 0 || !q.chars().any(char::is_alphanumeric) {
+            return Ok(vec![]);
+        }
+        let alternatives: Vec<_> = synonyms(&q).iter().map(|s| folded(s)).collect();
+        let mut matches: [Vec<&SearchResult>; 3] = Default::default();
+        for (result, fields) in &self.0 {
+            let a = &result.article;
+            if options.doc_id.is_some_and(|v| a.doc_id != v)
+                || options.category.is_some_and(|v| a.cat != v)
+                || options.subcategory.is_some_and(|v| a.subcat != v)
+                || options
+                    .has_punishment
+                    .is_some_and(|v| v == a.punishment.trim().is_empty())
+            {
+                continue;
+            }
+            if let Some(rank) =
+                match_rank(fields, &q, &alternatives).filter(|&rank| matches[rank].len() < limit)
+            {
+                matches[rank].push(result);
+            }
+        }
+        Ok(matches.into_iter().flatten().take(limit).cloned().collect())
+    }
 }
 
 #[cfg(test)]
@@ -605,6 +665,60 @@ mod tests {
         collections::{HashMap, HashSet},
         path::Path,
     };
+
+    #[test]
+    fn snapshot_preserves_order_ids_and_filtered_results() {
+        let mut db = Connection::open_in_memory().unwrap();
+        import(&mut db, &Dataset::embedded().unwrap()).unwrap();
+        let index = SearchIndex::load(&db).unwrap();
+        for (query, options) in [
+            (
+                "30.2",
+                SearchOptions {
+                    limit: 500,
+                    ..Default::default()
+                },
+            ),
+            (
+                "дм",
+                SearchOptions {
+                    limit: 25,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Й",
+                SearchOptions {
+                    limit: 3,
+                    doc_id: Some("uk_rf"),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Ё",
+                SearchOptions {
+                    limit: 50,
+                    category: Some("RP"),
+                    has_punishment: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "39",
+                SearchOptions {
+                    limit: 10,
+                    has_punishment: Some(false),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            assert_eq!(
+                index.search(query, &options).unwrap(),
+                search_extended(&db, query, &options).unwrap(),
+                "{query}"
+            );
+        }
+    }
 
     #[test]
     fn russian_breve_is_not_erased_by_search_normalization() {
