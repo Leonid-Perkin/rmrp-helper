@@ -12,6 +12,9 @@ rmrp-core = { path = "../rmrp-core" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+time = { version = "0.3", features = ["formatting","parsing"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

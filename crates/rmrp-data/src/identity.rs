@@ -90,7 +90,7 @@ pub fn historical_article_ids(doc_id: &str, article_id: &str) -> Result<Vec<&'st
         .unwrap_or_default())
 }
 
-fn digest(article: &Article) -> Result<String> {
+pub fn digest(article: &Article) -> Result<String> {
     // Frozen v1 fingerprint format: UTF-8 compact JSON array. Do not include
     // stable_id; the digest verifies old rows and is not their new identity.
     let json = serde_json::to_vec(&(

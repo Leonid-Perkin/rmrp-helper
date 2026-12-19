@@ -10,6 +10,8 @@ impl App {
             self.desktop.controls(ui);
             ui.separator();
             self.catalog_controls(ui);
+            ui.separator();
+            self.updates.controls(ui);
         });
     }
 
@@ -79,14 +81,20 @@ impl App {
     }
     fn archive_controls(&mut self, ui: &mut egui::Ui) {
         ui.strong("Резервная копия");
-        ui.label("Резервная копия содержит профили, избранное и пользовательские шаблоны.");
+        ui.label("Архив включает профили, избранное, шаблоны и решения по статьям.");
         ui.label("Путь к файлу JSON");
         ui.add(
             egui::TextEdit::singleline(&mut self.settings_path).hint_text("Путь к архиву .json"),
         );
         if ui.button("Экспортировать настройки").clicked() {
             self.settings_message = Some(
-                match write_settings(&self.settings_path, self.appearance()) {
+                match write_settings(
+                    &self.settings_path,
+                    Appearance {
+                        reviews: self.reviews(),
+                        ..self.appearance()
+                    },
+                ) {
                     Ok(()) => "Настройки сохранены в новый файл.".into(),
                     Err(error) => format!("Ошибка экспорта: {error}"),
                 },

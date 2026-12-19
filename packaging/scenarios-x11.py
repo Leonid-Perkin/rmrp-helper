@@ -188,6 +188,70 @@ def scenario(root):
     print("X11 scenarios passed")
 
 
+def review_round_trip(root):
+    # Test with new storage on both sides. Never reuse the first scenario's scale.
+    def fresh(name):
+        for kind in ("data", "config", "cache"):
+            path = root / name / kind
+            path.mkdir(parents=True)
+            os.environ["XDG_" + kind.upper() + "_HOME"] = str(path)
+        launch()
+
+    fresh("source")
+    key("ctrl+f")
+    xdo("type", "--delay", "60", "30.2")
+    time.sleep(1)
+    key("Return")
+    click(490, 685)
+    click(1110, 116)
+    click(80, 250)
+    fill(320, 238, "пятнадцати лет лишения свободы")
+    click(322, 305)
+    capture("decision")
+    click(364, 78)
+    fill(467, 248, "TempOnly")
+    fill(507, 285, "2288232")
+    click(329, 359)
+    draft = clipboard()
+    assert all(value in draft for value in ("TempOnly", "2288232", "a74b8475", "пятнадцати"))
+    path = root / "draft.txt"
+    fill(322, 423, path)
+    click(292, 460)
+    assert path.read_text() == draft
+    click(80, 396)
+    archive = root / "decisions.json"
+    fill(301, 584, archive)
+    click(293, 620)
+    time.sleep(0.5)
+    close()
+    saved = archive.read_text()
+    state = next((root / "source/data").glob("*/app.ron")).read_text()
+    for value in ("TempOnly", "2288232"):
+        assert value not in state and value not in saved
+    data = json.loads(saved)
+    assert data["version"] == 2
+    proof = data["settings"]["reviews"][0]["proof"]
+    assert proof["checked_utc"] and len(proof["catalog_sha256"]) == 64
+    fresh("destination")
+    click(80, 396)
+    fill(300, 584, archive)
+    click(300, 657)
+    time.sleep(0.6)
+    click(480, 508)
+    time.sleep(0.6)
+    close()
+    launch()
+    click(80, 250)
+    capture("decision-restored")
+    click(364, 78)
+    click(329, 359)
+    restored = clipboard()
+    assert proof["checked_utc"] in restored and "пятнадцати" in restored
+    assert "TempOnly" not in restored and "2288232" not in restored
+    close()
+    print("X11 review archive, draft, privacy and restart passed")
+
+
 binary = Path(sys.argv[1]).resolve()
 snapshots = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 if snapshots:
@@ -204,6 +268,7 @@ with tempfile.TemporaryDirectory() as work:
     try:
         time.sleep(0.7)
         scenario(root)
+        review_round_trip(root)
     except Exception:
         if app and app.poll() is None and "window" in globals():
             capture("failed")

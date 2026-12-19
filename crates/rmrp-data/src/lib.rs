@@ -7,7 +7,7 @@ pub mod catalog;
 mod identity;
 mod storage;
 
-pub use identity::{historical_article_ids, historical_stable_id};
+pub use identity::{digest as article_digest, historical_article_ids, historical_stable_id};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt, path::PathBuf};

@@ -31,7 +31,7 @@ xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'
 
 "$binary" >"$work/app.log" 2>&1 &
 app_pid=$!
-window_pattern='^RMRP-helper 0\.3\.0'
+window_pattern='^RMRP-helper 0\.4\.0'
 visible() { xdotool search --onlyvisible --name "$window_pattern" >/dev/null 2>&1; }
 wait_state() {
     local expected="$1"
