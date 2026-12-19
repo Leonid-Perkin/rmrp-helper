@@ -6,6 +6,10 @@ impl App {
             self.appearance_controls(ui, &ctx);
             self.window_controls(ui, &ctx);
             self.archive_controls(ui);
+            ui.separator();
+            self.desktop.controls(ui);
+            ui.separator();
+            self.catalog_controls(ui);
         });
     }
 
@@ -46,7 +50,7 @@ impl App {
     }
     fn window_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.strong("Окно");
-        ui.label("F10 меняет вид в активном окне. Для системного сочетания назначьте запуск с --toggle-window. На Wayland сворачивание и возврат фокуса зависят от композитора.");
+        ui.label("Shift+F10 меняет компактный вид. Для системного сочетания назначьте запуск с --toggle-window. На Wayland сворачивание и возврат фокуса зависят от композитора.");
         ui.collapsing("Open Sans · лицензия Apache 2.0", |ui| {
             ui.label(include_str!("../../../fonts/LICENSE.txt"));
         });

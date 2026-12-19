@@ -1,3 +1,4 @@
+mod catalog;
 mod components;
 mod dialogs;
 mod layout;
@@ -40,33 +41,36 @@ impl Section {
 }
 
 struct WindowRequests {
-    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicU8>,
     stop: std::sync::mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WindowRequests {
     fn start(path: std::path::PathBuf, ctx: egui::Context) -> std::io::Result<Self> {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicU8, Ordering};
         use std::sync::mpsc::{self, RecvTimeoutError};
-        let pending = std::sync::Arc::new(AtomicBool::new(false));
+        let pending = std::sync::Arc::new(AtomicU8::new(0));
         let producer = pending.clone();
         let (stop, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("window-request".into())
             .spawn(move || {
+                let show = path.with_file_name("window-show.request");
                 while let Err(RecvTimeoutError::Timeout) =
                     receiver.recv_timeout(Duration::from_millis(300))
                 {
-                    match rmrp_platform::consume_window_toggle(&path) {
-                        Ok(true) => {
-                            producer.store(true, Ordering::Release);
-                            ctx.request_repaint();
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("Window request failed: {error}");
-                            break;
+                    for (request, code) in [(&path, 1), (&show, 2)] {
+                        match rmrp_platform::consume_window_toggle(request) {
+                            Ok(true) => {
+                                producer.store(code, Ordering::Release);
+                                ctx.request_repaint();
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                eprintln!("Window request failed: {error}");
+                                return;
+                            }
                         }
                     }
                 }
@@ -78,9 +82,12 @@ impl WindowRequests {
         })
     }
 
-    fn take(&self) -> bool {
-        self.pending
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    fn take(&self) -> Option<crate::desktop::Action> {
+        match self.pending.swap(0, std::sync::atomic::Ordering::AcqRel) {
+            1 => Some(crate::desktop::Action::Toggle),
+            2 => Some(crate::desktop::Action::Show),
+            _ => None,
+        }
     }
 }
 
@@ -94,6 +101,7 @@ impl Drop for WindowRequests {
 }
 
 pub(super) struct App {
+    desktop: crate::desktop::Desktop,
     window_requests: Option<WindowRequests>,
     dense: bool,
     system_theme: bool,
@@ -128,6 +136,9 @@ pub(super) struct App {
     pending_settings: Option<Appearance>,
     templates_path: String,
     templates_message: Option<String>,
+    catalog: catalog::State,
+    draft_path: String,
+    draft_status: String,
     calculator: Calculator,
     calc_clauses: std::collections::HashMap<String, String>,
     detainee_name: String,
@@ -157,6 +168,7 @@ impl App {
             .map_err(|error| eprintln!("Window shortcuts unavailable: {error}"))
             .ok();
         let mut app = Self {
+            desktop: crate::desktop::Desktop::new(&cc.egui_ctx, appearance.shortcut),
             window_requests,
             dense: appearance.dense,
             system_theme: appearance.system_theme,
@@ -201,6 +213,9 @@ impl App {
             pending_settings: None,
             templates_path: String::new(),
             templates_message: None,
+            catalog: Default::default(),
+            draft_path: String::new(),
+            draft_status: String::new(),
             calculator: Calculator::default(),
             calc_clauses: std::collections::HashMap::new(),
             detainee_name: String::new(),
@@ -226,6 +241,8 @@ impl App {
             Ok((db, documents)) => {
                 app.db = Some(db);
                 app.documents = documents;
+                app.restore_reviews(cc.storage);
+                app.check_reviews();
                 app.search();
             }
             Err(error) => app.error = Some(error),
@@ -265,6 +282,7 @@ impl App {
 
     fn appearance(&self) -> Appearance {
         Appearance {
+            shortcut: self.desktop.shortcut,
             dense: self.dense,
             system_theme: self.system_theme,
             light: self.light,
@@ -280,24 +298,14 @@ impl App {
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "appearance", &self.appearance());
+        self.save_reviews(storage);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self
-            .window_requests
-            .as_ref()
-            .is_some_and(WindowRequests::take)
-        {
-            // The compositor owns focus and minimization, especially on Wayland.
-            // If visibility is unknown, prefer requesting restore over hiding.
-            let minimized = ctx.input(|input| input.viewport().minimized);
-            if minimized == Some(false) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
+        self.desktop.dispatch(
+            ctx,
+            self.window_requests.as_ref().and_then(WindowRequests::take),
+        );
         // Zoom changes take effect on the next pass. Issue size requests only
         // then so egui-winit converts points using the imported zoom.
         let applying_layout = if let Some(restore) = &mut self.pending_window_apply {
@@ -344,7 +352,11 @@ impl eframe::App for App {
             egui::containers::panel::PanelState::load(ctx, egui::Id::new("navigation"))
                 .map_or(200.0, |state| state.rect.width());
         if !dialog
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F10))
+            && ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+                    || (!self.desktop.global_f10()
+                        && input.consume_key(egui::Modifiers::NONE, egui::Key::F10))
+            })
         {
             self.compact = !self.compact;
         }

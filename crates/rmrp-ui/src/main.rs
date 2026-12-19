@@ -1,4 +1,5 @@
 mod app;
+mod desktop;
 mod search_worker;
 mod theme;
 mod user_templates;
@@ -77,9 +78,12 @@ fn main() -> eframe::Result {
     let request_path = dir.join("window-toggle.request");
     let _guard = match rmrp_platform::SingleInstance::try_acquire(dir.join("instance.lock")) {
         Ok(guard) => guard,
-        Err(rmrp_platform::SingleInstanceError::AlreadyRunning)
-            if argument.as_deref() == Some("--toggle-window") =>
-        {
+        Err(rmrp_platform::SingleInstanceError::AlreadyRunning) => {
+            let request_path = if argument.as_deref() == Some("--toggle-window") {
+                request_path
+            } else {
+                dir.join("window-show.request")
+            };
             if let Err(error) = rmrp_platform::request_window_toggle(&request_path) {
                 eprintln!("Window request failed: {error}");
                 std::process::exit(1);
@@ -90,6 +94,7 @@ fn main() -> eframe::Result {
     };
     // Discard requests left by a previous process; the new window is visible.
     let _ = rmrp_platform::consume_window_toggle(&request_path);
+    let _ = rmrp_platform::consume_window_toggle(&dir.join("window-show.request"));
     eframe::run_native(
         // eframe derives the persistence directory from this legacy app id.
         "RMRP-helper 0.1.0 — Preview",

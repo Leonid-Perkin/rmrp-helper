@@ -34,6 +34,12 @@ impl App {
                         ui.collapsing("Исходный текст", |ui| {
                             ui.label(&entry.source);
                         });
+                        if self.catalog.stale.contains(entry.id()){
+                            ui.label("Версия изменилась. Прежняя цитата сохранена. Для новой проверки удалите статью и добавьте заново.");
+                            ui.label(self.calc_clauses.get(entry.id()).cloned().unwrap_or_default());
+                            if ui.button("Удалить старую запись").clicked(){remove=Some(entry.id().to_owned());}
+                            return;
+                        }
                         ui.label("Скопируйте точную формулировку санкции из текста выше:");
                         let clause = self.calc_clauses.entry(entry.id().to_owned()).or_default();
                         if ui
@@ -118,6 +124,7 @@ impl App {
                 if let Some(id) = remove {
                     self.calc_confirm_concurrent = false;
                     self.calculator.remove(&id);
+                    self.catalog.stale.remove(&id);
                     self.calc_clauses.remove(&id);
                     self.notice = Some((Instant::now(), "Статья удалена".into()));
                 }
@@ -129,6 +136,12 @@ impl App {
 
     fn protocol_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Черновик протокола");
+        if !self.catalog.stale.is_empty() {
+            ui.label(
+                "Каталог изменился. Перепроверьте устаревшие статьи перед составлением протокола.",
+            );
+            return;
+        }
         theme::secondary(
             ui,
             "Залог, административный арест и дополнительные санкции проверяются вручную.",
@@ -142,6 +155,7 @@ impl App {
             counts.unconfirmed
         ));
         ui.collapsing("Расчёт по ст. 30.2 УК РФ", |ui| {
+                    if !self.catalog.rule_verified{ui.label("Текст п. 30.2 изменён или отсутствует. Расчёт отключён.");return;}
                     ui.hyperlink_to("Источник: законодательство RMRP", CRIMINAL_CODE_URL);
                     ui.label("Для нескольких преступлений по УК РФ: сумма подтверждённых сроков в годах ограничивается 15 годами. Применимость статьи и иные основания проверяются вручную.");
                     let estimate = self.calculator.concurrent_detention_estimate();
@@ -175,7 +189,7 @@ impl App {
             static_id: Some(self.detainee_static.clone()),
             ..Default::default()
         };
-        let protocol = self
+        let mut protocol = self
             .calculator
             .protocol(
                 self.profiles[self.active].character(),
@@ -183,6 +197,12 @@ impl App {
                 Some(self.circumstances.clone()),
             )
             .render();
+        if let Some(db) = &self.db {
+            protocol.push_str(&format!("\nКаталог SHA-256 {} ", self.catalog.version(db)));
+        }
+        for entry in self.calculator.articles() {
+            protocol.push_str(&format!("\nID {}", entry.id()));
+        }
         if ui
             .add_enabled(
                 !self.calculator.articles().is_empty(),
@@ -192,6 +212,26 @@ impl App {
         {
             components::copy(ui, &mut self.notice, protocol.clone());
         }
+        ui.label("Текст содержит данные персонажей. Проверьте получателя и путь перед передачей.");
+        if ui
+            .add(egui::TextEdit::singleline(&mut self.draft_path).hint_text("Новый файл .txt"))
+            .changed()
+        {
+            self.draft_status.clear();
+        }
+        if ui
+            .add_enabled(
+                !self.calculator.articles().is_empty(),
+                egui::Button::new("Сохранить черновик"),
+            )
+            .clicked()
+        {
+            self.draft_status = match catalog::save_draft(self.draft_path.trim(), &protocol) {
+                Ok(()) => "Сохранено в новый файл".into(),
+                Err(e) => format!("Не удалось сохранить: {e}"),
+            };
+        }
+        ui.label(&self.draft_status);
         ui.collapsing("Предпросмотр протокола", |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("protocol_preview")

@@ -34,7 +34,7 @@ pub(crate) enum Layout {
     Current,
 }
 
-fn object(conn: &Connection, name: &str) -> Result<Option<(String, String)>> {
+pub(super) fn object(conn: &Connection, name: &str) -> Result<Option<(String, String)>> {
     Ok(conn
         .query_row(
             "SELECT type, coalesce(sql, '') FROM main.sqlite_master WHERE name=?1 COLLATE NOCASE",

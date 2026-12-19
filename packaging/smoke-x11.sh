@@ -16,7 +16,8 @@ export XDG_DATA_HOME="$work/data"
 export XDG_CONFIG_HOME="$work/config"
 export XDG_CACHE_HOME="$work/cache"
 export LIBGL_ALWAYS_SOFTWARE=1
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
+export XDG_SESSION_TYPE=x11
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 
 openbox >"$work/wm.log" 2>&1 &
@@ -30,7 +31,7 @@ xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'
 
 "$binary" >"$work/app.log" 2>&1 &
 app_pid=$!
-window_pattern='^RMRP-helper 0\.2\.1'
+window_pattern='^RMRP-helper 0\.3\.0'
 visible() { xdotool search --onlyvisible --name "$window_pattern" >/dev/null 2>&1; }
 wait_state() {
     local expected="$1"
@@ -45,6 +46,19 @@ wait_state() {
     return 1
 }
 wait_state visible
+sleep .5
+xdotool key F10
+wait_state hidden
+# Normal repeated launch must show the existing window.
+timeout 5 "$binary"
+wait_state visible
+sleep .5
+xdotool key F10
+wait_state hidden
+sleep .5
+xdotool key F10
+wait_state visible
+sleep .5
 # Verify actual minimize/restore using the same CLI GNOME users can bind.
 "$binary" --toggle-window
 wait_state hidden
@@ -67,7 +81,7 @@ for _ in $(seq 1 12); do
     xdotool key ctrl+shift+n
     sleep 0.2
     if [[ "$(timeout 2 xclip -selection clipboard -o 2>/dev/null || true)" == "30.2" ]]; then
-        xdotool key Escape F10
+        xdotool key Escape shift+F10
         echo "X11 compact search and clipboard passed."
         exit 0
     fi

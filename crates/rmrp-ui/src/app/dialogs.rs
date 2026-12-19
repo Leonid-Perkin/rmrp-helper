@@ -1,6 +1,7 @@
 use super::*;
 impl App {
     fn restore_settings(&mut self, ctx: &egui::Context, settings: Appearance) {
+        self.desktop.configure(settings.shortcut);
         self.dense = settings.dense;
         self.system_theme = settings.system_theme;
         self.light = settings.light;
