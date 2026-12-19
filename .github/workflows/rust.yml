@@ -100,6 +100,12 @@ jobs:
           path: |
             dist/RMRP-helper-windows-x86_64.exe
             dist/RMRP-helper-windows-x86_64.exe.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: rmrp-helper-windows-setup
+          path: |
             dist/RMRP-helper-windows-x86_64-Setup.exe
             dist/RMRP-helper-windows-x86_64-Setup.exe.sha256
           if-no-files-found: error
@@ -166,7 +172,7 @@ jobs:
           set -euo pipefail
           for package in \
             rmrp-helper-linux-x86_64/RMRP-helper-linux-x86_64.AppImage \
-            rmrp-helper-windows-x86_64/RMRP-helper-windows-x86_64-Setup.exe \
+            rmrp-helper-windows-setup/RMRP-helper-windows-x86_64-Setup.exe \
             rmrp-helper-windows-x86_64/RMRP-helper-windows-x86_64.exe \
             rmrp-helper-macos-macos-15-intel/RMRP-helper-macos-x86_64.dmg \
             rmrp-helper-macos-macos-15/RMRP-helper-macos-arm64.dmg
@@ -186,8 +192,9 @@ jobs:
           gh api --method POST "$repo/git/refs" -f ref=refs/tags/v0.4.0 -f sha="$GITHUB_SHA"
           gh release create v0.4.0 --verify-tag --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "RMRP Helper 0.4.0 Preview" --prerelease \
-            --notes "Graphite. Configurable global shortcut, tray where available, offline catalog preview and rollback, local reviews and protocol drafts. X11 tested. On Wayland bind --toggle-window through the desktop. Only headless Weston startup tested. Windows and macOS GUI unverified. macOS ad-hoc signed without notarization. Windows unsigned. Verify sources and sanctions manually. No automatic bail." \
+            --notes "Русский Setup для текущего пользователя Windows x64, отдельный portable EXE, Linux AppImage и DMG для Intel и Apple Silicon. Перед обновлением сохраните архив и закройте приложение. Подтверждённые решения теперь входят в архив. Проверка новых выпусков только по кнопке. Тарифы залога вводятся вручную после сверки постановления. На Wayland используйте --toggle-window. Проверен запуск на Weston, интерактивный GUI Windows и macOS не проверялся. Windows без цифровой подписи, macOS с ad-hoc подписью без notarization. Не отключайте защиты ОС." \
             release-artifacts/rmrp-helper-linux-x86_64/* \
+            release-artifacts/rmrp-helper-windows-setup/* \
             release-artifacts/rmrp-helper-windows-x86_64/* \
             release-artifacts/rmrp-helper-macos-macos-15-intel/* \
             release-artifacts/rmrp-helper-macos-macos-15/*
