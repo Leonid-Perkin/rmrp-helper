@@ -25,10 +25,18 @@ function Assert-Installation([string]$Version, [bool]$Shortcut) {
         throw 'Invalid installed programs metadata'
     }
     if ((Test-Path $desktop) -ne $Shortcut) { throw 'Unexpected desktop shortcut state' }
-    $shell = New-Object -ComObject WScript.Shell
+    # WScript.Shell may return an ANSI/8.3 target. Read the Unicode shell property.
+    $shell = New-Object -ComObject Shell.Application
     foreach ($link in @($menu,$desktop)) {
         if ($link -eq $desktop -and !$Shortcut) { continue }
-        if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) { throw "Invalid link $link" }
+        if (!(Test-Path -LiteralPath $link)) { throw "Missing shortcut $link" }
+        $folder = $shell.Namespace((Split-Path -Parent $link))
+        $item = $folder.ParseName((Split-Path -Leaf $link))
+        $target = [Environment]::ExpandEnvironmentVariables($item.ExtendedProperty('System.Link.TargetParsingPath'))
+        Write-Host "Shell shortcut $link -> $target"
+        if ($target -ne $exe -or !(Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "Wrong shortcut target '$target', expected '$exe'"
+        }
     }
     if ((& $exe --version) -ne "RMRP-helper $Version" -or $LASTEXITCODE) { throw 'Wrong installed version' }
     & $exe --self-check
